@@ -30,16 +30,16 @@
   }
 }
 
-/* Touch & Click Feedback Animation */
+/* Snappy, Instant Touch & Click Feedback */
 button, a, input, select, textarea {
-  transition: transform 0.1s ease, opacity 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+  transition: opacity 0.08s ease, background-color 0.08s ease, border-color 0.08s ease;
 }
 
 button:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.99);
 }
 
-/* Frosted Glass Custom Scrollbars */
+/* Lightweight Custom Scrollbars */
 ::-webkit-scrollbar {
   width: 5px;
   height: 5px;
@@ -50,43 +50,32 @@ button:active:not(:disabled) {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.22);
   border-radius: 9999px;
-  backdrop-filter: blur(8px);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.36);
 }
 
-/* Glass panel glow utilities - GPU Accelerated */
+/* Lightweight translucent surfaces (avoids stacked multi-layer GPU blur stalls) */
 .glass-panel {
-  background: rgba(255, 255, 255, 0.04);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(15, 23, 42, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  transform: translateZ(0);
 }
 
 .glass-panel-subtle {
-  background: rgba(255, 255, 255, 0.025);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(15, 23, 42, 0.56);
   border: 1px solid rgba(255, 255, 255, 0.07);
-  transform: translateZ(0);
 }
 
 .glass-input {
-  background: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(15, 23, 42, 0.65);
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
 .glass-button {
-  background: rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(30, 41, 59, 0.75);
   border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
@@ -94,4 +83,68 @@ button:active:not(:disabled) {
 .pb-safe {
   padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4.5rem);
 }
+
+/* Smartphone & Touch GPU / Battery Optimization:
+   Eliminate expensive stacked offscreen backdrop-filter blur passes,
+   continuous compositor pulse/ping loops, and oversized shadow buffers on mobile GPUs */
+@media (max-width: 768px), (hover: none) and (pointer: coarse) {
+  [class*="backdrop-blur"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .glass-panel {
+    background: rgba(15, 23, 42, 0.92);
+  }
+
+  .glass-panel-subtle {
+    background: rgba(15, 23, 42, 0.86);
+  }
+
+  .glass-input {
+    background: rgba(15, 23, 42, 0.9);
+  }
+
+  .glass-button {
+    background: rgba(30, 41, 59, 0.92);
+  }
+
+  .animate-ping,
+  .animate-pulse {
+    animation: none !important;
+  }
+
+  .shadow-2xl {
+    --tw-shadow: 0 8px 18px -6px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--tw-shadow);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ping,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+  }
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    min-height: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}
+
+
 

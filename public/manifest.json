@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "FarmasiPro - Pembelian Obat & SP Apotek",
-  "short_name": "FarmasiPro",
+  "name": "Beliboss - Pembelian Obat & SP Apotek",
+  "short_name": "Beliboss",
   "description": "Sistem Perhitungan HNA/HPP, Komparasi Harga PBF, dan Pengadaan Obat Apotek Offline & Online",
   "start_url": "/",
   "scope": "/",

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useDeferredValue } from 'react';
 import {
   Sparkles,
   Plus,
@@ -26,16 +26,25 @@ import {
   Pill,
   CheckCircle2,
   Layers,
+  ArrowUp,
+  ChevronDown,
+  Scale,
+  ScanLine,
 } from 'lucide-react';
+import { ScrollToTopButton } from '../Common/ScrollToTopButton';
+import { QuickActionSpeedDial } from '../Common/QuickActionSpeedDial';
 import { DrugCalculationRow, DrugCategory, MasterDrugItem, PriceOfferItem, PurchaseHistoryItem, SupplierItem } from '../../types';
 import {
   findBestPriceForDrug,
   getDrugSuggestionsWithBestPrice,
-  calculateDrugSimilarity,
   parseDrugNameAndDosage,
   findLastPurchaseInfo,
+  getEffectiveHistoryInfo,
+  scoreDrugMatch,
+  GENERIC_PACKAGING_UNITS,
   DrugSuggestionItem,
 } from '../../utils/bestPriceHelper';
+import { formatMoney, parseFlexiblePrice } from '../../utils/numberParser';
 import { NominalInput, PercentageInput } from '../Common/NominalInput';
 import { PbfAutocompleteInput } from '../Common/PbfAutocompleteInput';
 import { SatuanAutocompleteInput } from '../Common/SatuanAutocompleteInput';
@@ -64,9 +73,173 @@ interface PerhitunganViewProps {
   onUpdateDiskonCOD: (val: number) => void;
   onSelectMasterDrug: (rowId: string, master: MasterDrugItem) => void;
   onApplyAllBestPrices?: () => void;
+  onResetSheet?: () => void;
   onSwitchToUsulan: () => void;
   onCommitHistory: () => void;
+  onOpenCategoryMenu?: () => void;
+  onOpenScanDownloadModal?: () => void;
 }
+
+interface InlinePriceListComparisonProps {
+  row: DrugCalculationRow;
+  priceList: PriceOfferItem[];
+  onUpdateRow: (id: string, field: keyof DrugCalculationRow, value: any) => void;
+}
+
+const InlinePriceListComparison: React.FC<InlinePriceListComparisonProps> = React.memo(({
+  row,
+  priceList,
+  onUpdateRow,
+}) => {
+  const isPpn = row.includePpn !== false;
+  const currentDiskonRp = (row.hna || 0) * ((row.diskonPct || 0) / 100);
+  const currentNettoHna = (row.hna || 0) - currentDiskonRp;
+  const currentHpp = isPpn ? Math.round(currentNettoHna * 1.11 * 100) / 100 : currentNettoHna;
+
+  const matchResult = React.useMemo(
+    () =>
+      findBestPriceForDrug(
+        row.nama || '',
+        priceList,
+        row.hna,
+        row.diskonPct,
+        row.pbf,
+        {
+          sku: row.sku,
+          satuan: row.satuan,
+          kemasan: row.kemasan,
+          bentukSediaan: row.bentukSediaan,
+        }
+      ),
+    [row.nama, row.hna, row.diskonPct, row.pbf, row.sku, row.satuan, row.kemasan, row.bentukSediaan, priceList]
+  );
+  const offers = matchResult?.allOffers || [];
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2">
+          <span className="p-1 rounded-lg bg-teal-500/20 text-teal-300 border border-teal-500/30 flex items-center justify-center">
+            <Scale className="w-3.5 h-3.5" />
+          </span>
+          <span className="text-xs font-bold text-teal-200">
+            Perbandingan Penawaran PBF Price List untuk &ldquo;{row.nama}&rdquo;:
+          </span>
+          <span className="text-[11px] text-slate-300 font-mono">
+            PBF Saat Ini:{' '}
+            <strong className="text-white">
+              {row.pbf || 'Belum dipilih'} (HPP: Rp {formatMoney(currentHpp)})
+            </strong>
+          </span>
+        </div>
+        {offers.length > 0 && (
+          <span className="text-[11px] text-teal-300 font-medium">
+            {offers.length} penawaran distributor ditemukan
+          </span>
+        )}
+      </div>
+
+      {offers.length === 0 ? (
+        <div className="text-[11px] text-slate-400 italic py-1.5 flex items-center gap-1.5 bg-white/5 rounded-xl px-3 border border-white/5">
+          <Info className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <span>
+            Belum ada penawaran distributor lain di Price List untuk obat ini. Anda dapat menambahkan data penawaran di tab Price List.
+          </span>
+        </div>
+      ) : (
+        <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1.5 pt-0.5 scrollbar-thin">
+          {offers.map((offer, oIdx) => {
+            const isCurrentPbf =
+              Boolean(row.pbf) &&
+              offer.pbf.trim().toLowerCase() === (row.pbf || '').trim().toLowerCase();
+            const offerNetto = offer.hna * ((100 - (offer.diskon || 0)) / 100);
+            const offerHpp = isPpn ? Math.round(offerNetto * 1.11) : Math.round(offerNetto);
+            const diffRp = Math.round(currentHpp - offerHpp);
+            const diffPct =
+              currentHpp > 0 ? Math.round((Math.abs(diffRp) / currentHpp) * 100) : 0;
+            const isCheaper = diffRp > 50;
+            const isBest = oIdx === 0;
+
+            return (
+              <div
+                key={offer.id || `${offer.pbf}_${oIdx}`}
+                className={`p-2.5 rounded-xl border text-xs flex flex-col justify-between gap-2 min-w-[220px] max-w-xs shrink-0 transition ${
+                  isBest
+                    ? 'bg-gradient-to-br from-teal-950/70 to-slate-900 border-teal-400/50 shadow-md shadow-teal-950/40'
+                    : isCurrentPbf
+                    ? 'bg-indigo-950/50 border-indigo-400/50'
+                    : 'bg-white/5 border-white/10 hover:border-white/20'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-1.5">
+                  <div>
+                    <div className="font-bold text-white flex items-center gap-1.5 flex-wrap">
+                      <span className="truncate max-w-[125px]" title={offer.pbf}>
+                        {offer.pbf}
+                      </span>
+                      {isBest && (
+                        <span className="px-1.5 py-0.2 rounded text-[9px] font-black bg-amber-400 text-slate-950">
+                          TERMURAH ⭐
+                        </span>
+                      )}
+                      {isCurrentPbf && (
+                        <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-indigo-500/30 text-indigo-300 border border-indigo-400/30">
+                          TERPILIH ✓
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-slate-300 font-mono mt-0.5">
+                      HNA: Rp {formatMoney(offer.hna)} &bull; Disc: {offer.diskon || 0}%
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div className="font-mono font-bold text-emerald-300 text-xs">
+                      Rp {formatMoney(offerHpp)}
+                    </div>
+                    {isCheaper ? (
+                      <span className="text-[9px] font-bold text-emerald-300 bg-emerald-500/20 px-1 py-0.2 rounded">
+                        Hemat Rp {formatMoney(diffRp)} (-{diffPct}%)
+                      </span>
+                    ) : isCurrentPbf ? (
+                      <span className="text-[9px] text-slate-400">Harga Aktif</span>
+                    ) : (
+                      <span className="text-[9px] text-rose-300 bg-rose-500/10 px-1 py-0.2 rounded">
+                        +Rp {formatMoney(Math.abs(diffRp))} (+{diffPct}%)
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {!isCurrentPbf ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateRow(row.id, 'pbf', offer.pbf);
+                      onUpdateRow(row.id, 'hna', offer.hna);
+                      onUpdateRow(row.id, 'diskonPct', offer.diskon || 0);
+                      const newPbfNote = `PBF: ${offer.pbf} (HNA Rp ${formatMoney(offer.hna)}${offer.diskon ? ` Disc ${offer.diskon}%` : ''})`;
+                      onUpdateRow(row.id, 'catatan', newPbfNote);
+                    }}
+                    className="w-full py-1 px-2 rounded-lg text-[10px] font-bold bg-teal-500/20 hover:bg-teal-500/35 text-teal-200 border border-teal-400/40 transition cursor-pointer flex items-center justify-center gap-1 active:scale-95 shadow-xs"
+                    title={`Ganti distributor ke ${offer.pbf} (HNA Rp ${formatMoney(offer.hna)})`}
+                  >
+                    <Zap className="w-3 h-3 text-amber-300 fill-amber-300" />
+                    <span>Ganti ke PBF Ini</span>
+                  </button>
+                ) : (
+                  <div className="text-center py-1 text-[10px] text-indigo-300 font-semibold bg-indigo-500/15 rounded-lg border border-indigo-500/30">
+                    Sedang Digunakan
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
 
 export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
   category,
@@ -83,6 +256,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
   onApplyTargetPbfToAllRows,
   onSaveUnit,
   onAutoRegisterPbf,
+  onOpenUnitsManager,
   onUpdateRow,
   onAddRow,
   onRemoveRow,
@@ -90,12 +264,16 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
   onUpdateDiskonCOD,
   onSelectMasterDrug,
   onApplyAllBestPrices,
+  onResetSheet,
   onSwitchToUsulan,
   onCommitHistory,
+  onOpenCategoryMenu,
+  onOpenScanDownloadModal,
 }) => {
   const [activeSearchRowId, setActiveSearchRowId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [viewMode, setViewMode] = useState<'auto' | 'table' | 'card'>('auto');
+  const [showCompareOffers, setShowCompareOffers] = useState<boolean>(false);
   const [bulkPbfInput, setBulkPbfInput] = useState(targetPbf || '');
 
   // Keep bulkPbfInput in sync if targetPbf changes from outside
@@ -118,26 +296,29 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
       rows.forEach((row) => {
         const updates: Partial<DrugCalculationRow> = {
           pbf: selectedPbf,
-          pbfTerakhir: selectedPbf,
         };
-        // Auto-sync with priceList if available
-        if (row.nama && row.nama.trim().length > 0) {
-          const cleanDrug = (row.nama || '').trim().toLowerCase();
-          const matchedOffer = priceList?.find(
-            (pl) =>
-              (pl.pbf || '').trim().toLowerCase() === targetLower &&
-              ((pl.nama || '').trim().toLowerCase() === cleanDrug ||
-                cleanDrug.includes((pl.nama || '').trim().toLowerCase()) ||
-                (pl.nama || '').trim().toLowerCase().includes(cleanDrug) ||
-                calculateDrugSimilarity(cleanDrug, (pl.nama || '').trim().toLowerCase()) >= 0.65)
-          );
+        // Auto-sync with priceList if available (respecting dosage form & kemasan)
+        if (row.nama && row.nama.trim().length > 0 && priceList && priceList.length > 0) {
+          let matchedOffer: PriceOfferItem | undefined;
+          let bestOfferScore = 0;
+          priceList.forEach((pl) => {
+            if ((pl.pbf || '').trim().toLowerCase() !== targetLower || pl.hna <= 0) return;
+            const score = scoreDrugMatch(
+              { sku: row.sku, nama: row.nama, satuan: row.satuan, kemasan: row.kemasan, bentukSediaan: row.bentukSediaan },
+              { sku: pl.sku, nama: pl.nama }
+            );
+            if (score >= 0.78 && score > bestOfferScore) {
+              bestOfferScore = score;
+              matchedOffer = pl;
+            }
+          });
           if (matchedOffer) {
             const disc = (matchedOffer as any).diskonPct ?? matchedOffer.diskon ?? 0;
             const isPpn = row.includePpn !== false;
-            const hnaPlusPpn = isPpn ? Math.round(matchedOffer.hna * 1.11) : matchedOffer.hna;
+            const hnaPlusPpn = isPpn ? Math.round(matchedOffer.hna * 1.11 * 100) / 100 : matchedOffer.hna;
             const discFactor = (100 - disc) / 100;
             const nettoHna = matchedOffer.hna * discFactor;
-            const newHargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
+            const newHargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
             updates.hna = matchedOffer.hna;
             updates.diskonPct = disc;
             updates.hnaPlusPpn = hnaPlusPpn;
@@ -161,7 +342,6 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
     } else {
       rows.forEach((row) => {
         onUpdateRow(row.id, 'pbf', '');
-        onUpdateRow(row.id, 'pbfTerakhir', '');
       });
     }
     if (onUpdateTargetPbf) {
@@ -187,16 +367,16 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
 
   // Handle HNA + PPN Input (calculates HNA = hnaPlusPpn / 1.11 if PPN is active)
   const handleHnaPlusPpnChange = (id: string, val: number, isPpn: boolean = true) => {
-    const rawNum = typeof val === 'number' && !isNaN(val) ? val : 0;
-    const hna = isPpn ? Math.round(rawNum / 1.11) : rawNum;
+    const rawNum = typeof val === 'number' && !isNaN(val) ? Math.round(val * 100) / 100 : 0;
+    const hna = isPpn ? Math.round((rawNum / 1.11) * 100) / 100 : rawNum;
     onUpdateRow(id, 'hnaPlusPpn', rawNum);
     onUpdateRow(id, 'hna', hna);
   };
 
   // Handle HNA Input (calculates HNA + PPN = hna * 1.11 if PPN is active)
   const handleHnaChange = (id: string, val: number, isPpn: boolean = true) => {
-    const rawNum = typeof val === 'number' && !isNaN(val) ? val : 0;
-    const hnaPlusPpn = isPpn ? Math.round(rawNum * 1.11) : rawNum;
+    const rawNum = typeof val === 'number' && !isNaN(val) ? Math.round(val * 100) / 100 : 0;
+    const hnaPlusPpn = isPpn ? Math.round(rawNum * 1.11 * 100) / 100 : rawNum;
     onUpdateRow(id, 'hna', rawNum);
     onUpdateRow(id, 'hnaPlusPpn', hnaPlusPpn);
   };
@@ -211,51 +391,113 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
       onUpdateRow(row.id, 'hnaPlusPpn', row.hna || 0);
     } else {
       // Switched to Kena PPN 11%: HNA + PPN = HNA * 1.11
-      onUpdateRow(row.id, 'hnaPlusPpn', Math.round((row.hna || 0) * 1.11));
+      onUpdateRow(row.id, 'hnaPlusPpn', Math.round((row.hna || 0) * 1.11 * 100) / 100);
     }
   };
 
-  // Calculate totals
-  let totalHna = 0;
-  let totalPpn = 0;
-  let totalSubtotal = 0;
-  let nonPpnItemCount = 0;
+  // Memoized totals, best-price comparisons, and per-row history metadata
+  const {
+    totalHna,
+    totalPpn,
+    totalSubtotal,
+    nonPpnItemCount,
+    totalPlusPpn,
+    codDiscountRp,
+    grandTotalEstimasi,
+    betterPriceCount,
+    rowAnalyticsMap,
+  } = React.useMemo(() => {
+    let sumHna = 0;
+    let sumPpn = 0;
+    let sumSubtotal = 0;
+    let nonPpnCount = 0;
+    let betterCount = 0;
 
-  rows.forEach((r) => {
-    const isPpn = r.includePpn !== false;
-    const diskonRp = (r.hna || 0) * ((r.diskonPct || 0) / 100);
-    const hnaStlhDiskon = (r.hna || 0) - diskonRp;
-    const hpp = isPpn ? hnaStlhDiskon * 1.11 : hnaStlhDiskon;
-    const subtotal = hpp * (r.beli || 0);
+    const map = new Map<
+      string,
+      {
+        isPpn: boolean;
+        diskonRp: number;
+        hnaStlhDiskon: number;
+        hpp: number;
+        subtotal: number;
+        bestResult: ReturnType<typeof findBestPriceForDrug> | null;
+        hasBetterOffer: boolean;
+        effHist: ReturnType<typeof getEffectiveHistoryInfo>;
+      }
+    >();
 
-    const rowHnaTotal = hnaStlhDiskon * (r.beli || 0);
-    totalHna += rowHnaTotal;
-    if (isPpn) {
-      totalPpn += rowHnaTotal * 0.11;
-    } else {
-      nonPpnItemCount++;
-    }
-    totalSubtotal += subtotal;
-  });
+    rows.forEach((r) => {
+      const isPpn = r.includePpn !== false;
+      const diskonRp = (r.hna || 0) * ((r.diskonPct || 0) / 100);
+      const hnaStlhDiskon = (r.hna || 0) - diskonRp;
+      const hpp = isPpn ? hnaStlhDiskon * 1.11 : hnaStlhDiskon;
+      const subtotal = hpp * (r.beli || 0);
 
-  const totalPlusPpn = totalHna + totalPpn;
-  const codDiscountRp = totalPlusPpn * ((diskonCOD || 0) / 100);
-  const grandTotalEstimasi = totalPlusPpn - codDiscountRp;
+      const rowHnaTotal = hnaStlhDiskon * (r.beli || 0);
+      sumHna += rowHnaTotal;
+      if (isPpn) {
+        sumPpn += rowHnaTotal * 0.11;
+      } else {
+        nonPpnCount++;
+      }
+      sumSubtotal += subtotal;
 
-  // Count available best-price optimizations across rows
-  let betterPriceCount = 0;
-  rows.forEach((r) => {
-    if (r.nama && r.nama.trim().length > 1) {
-      const best = findBestPriceForDrug(r.nama, priceList, r.hna, r.diskonPct, r.pbf);
-      if (best && best.hasMatch && !best.isCurrentBest) betterPriceCount++;
-    }
-  });
+      const bestResult =
+        r.nama && r.nama.trim().length > 1
+          ? findBestPriceForDrug(r.nama, priceList, r.hna, r.diskonPct, r.pbf, {
+              sku: r.sku,
+              satuan: r.satuan,
+              kemasan: r.kemasan,
+              bentukSediaan: r.bentukSediaan,
+            })
+          : null;
+      const hasBetterOffer = Boolean(
+        bestResult && bestResult.hasMatch && !bestResult.isCurrentBest && bestResult.bestOffer
+      );
+      if (hasBetterOffer) betterCount++;
+
+      const effHist = getEffectiveHistoryInfo(r, history, masterList, priceList);
+
+      map.set(r.id, {
+        isPpn,
+        diskonRp,
+        hnaStlhDiskon,
+        hpp,
+        subtotal,
+        bestResult,
+        hasBetterOffer,
+        effHist,
+      });
+    });
+
+    const plusPpn = sumHna + sumPpn;
+    const codRp = plusPpn * ((diskonCOD || 0) / 100);
+    const grandTotal = plusPpn - codRp;
+
+    return {
+      totalHna: sumHna,
+      totalPpn: sumPpn,
+      totalSubtotal: sumSubtotal,
+      nonPpnItemCount: nonPpnCount,
+      totalPlusPpn: plusPpn,
+      codDiscountRp: codRp,
+      grandTotalEstimasi: grandTotal,
+      betterPriceCount: betterCount,
+      rowAnalyticsMap: map,
+    };
+  }, [rows, priceList, history, masterList, diskonCOD]);
+
+  const deferredSearchTerm = useDeferredValue(searchTerm);
 
   // Autocomplete Suggestions with calculated HPP & real purchase history
-  const currentSuggestions: DrugSuggestionItem[] =
-    activeSearchRowId && searchTerm.trim().length > 0
-      ? getDrugSuggestionsWithBestPrice(searchTerm, masterList, priceList, history)
-      : [];
+  const currentSuggestions: DrugSuggestionItem[] = React.useMemo(
+    () =>
+      activeSearchRowId && deferredSearchTerm.trim().length > 0
+        ? getDrugSuggestionsWithBestPrice(deferredSearchTerm, masterList, priceList, history)
+        : [],
+    [activeSearchRowId, deferredSearchTerm, masterList, priceList, history]
+  );
 
   const handleSelectSuggestion = (
     rowId: string,
@@ -277,15 +519,15 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
       }
     }
 
-    const cleanName = suggestion.cleanNama || suggestion.nama;
-    const sediaanOrSatuan = suggestion.dosageForm || suggestion.satuan || '';
+    const finalDrugName = suggestion.nama || suggestion.cleanNama;
+    const sediaanOrSatuan = suggestion.satuan || suggestion.dosageForm || '';
 
     // Obtain last purchase information from history and master to extract riwayat diskon, previous price, and last date
     const lastPurchase = findLastPurchaseInfo(
       {
-        nama: cleanName,
+        nama: finalDrugName,
         sku: suggestion.sku,
-        pbfTerakhir: currentRow?.pbfTerakhir,
+        satuan: sediaanOrSatuan,
       },
       history,
       masterList,
@@ -304,26 +546,54 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
     const isPpn = currentRow ? currentRow.includePpn !== false : true;
     const discFactor = (100 - (diskon || 0)) / 100;
     const nettoHna = hna * discFactor;
-    const hargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
-    const hnaPlusPpn = isPpn ? Math.round(hna * 1.11) : hna;
+    const hargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
+    const hnaPlusPpn = isPpn ? Math.round(hna * 1.11 * 100) / 100 : hna;
 
-    const pbfNote = `PBF: ${pbf} (HNA Rp ${Math.round(hna).toLocaleString('id-ID')}${diskon > 0 ? ` Disc ${diskon}%` : ''})`;
+    const pbfNote = `PBF: ${pbf} (HNA Rp ${formatMoney(hna)}${diskon > 0 ? ` Disc ${diskon}%` : ''})`;
     const catatan =
       !currentRow?.catatan || currentRow.catatan.includes('PBF Termurah:') || currentRow.catatan.includes('Saran PBF:') || currentRow.catatan.includes('PBF:')
         ? pbfNote
         : currentRow.catatan;
 
     // Find master record if available for additional details like manufacturer and stock
-    const matchedMaster = masterList.find((m) =>
-      (suggestion.sku && m.sku && m.sku.toLowerCase() === suggestion.sku.toLowerCase()) ||
-      m.nama.toLowerCase() === cleanName.toLowerCase()
-    );
+    let matchedMaster: MasterDrugItem | undefined;
+    let bestMasterScore = 0;
+    masterList.forEach((m) => {
+      const s = scoreDrugMatch(
+        { sku: suggestion.sku, nama: finalDrugName, satuan: sediaanOrSatuan, bentukSediaan: suggestion.dosageForm },
+        { sku: m.sku, nama: m.nama, satuan: m.satuan, kemasan: m.kemasan, bentukSediaan: m.bentukSediaan }
+      );
+      if (s >= 0.78 && s > bestMasterScore) {
+        bestMasterScore = s;
+        matchedMaster = m;
+      }
+    });
+
+    const resolvedLastPbf =
+      lastPurchase.pbf && lastPurchase.pbf !== '-'
+        ? lastPurchase.pbf
+        : '';
+    const resolvedLastTgl =
+      lastPurchase.tanggal && lastPurchase.tanggal !== '-'
+        ? lastPurchase.tanggal
+        : '';
+    const resolvedHistHarga =
+      lastPurchase.historyHarga > 0
+        ? lastPurchase.historyHarga
+        : 0;
+
+    const resolvedForm = suggestion.dosageForm || matchedMaster?.bentukSediaan || sediaanOrSatuan || matchedMaster?.satuan || 'Tablet';
+    const masterKemasanLower = (matchedMaster?.kemasan || '').trim().toLowerCase();
+    const resolvedKemasan =
+      matchedMaster?.kemasan && !GENERIC_PACKAGING_UNITS.has(masterKemasanLower) && masterKemasanLower !== '-'
+        ? matchedMaster.kemasan
+        : (suggestion.dosageForm || sediaanOrSatuan || matchedMaster?.kemasan || 'Box');
 
     const updates: Partial<DrugCalculationRow> = {
-      nama: cleanName,
+      nama: finalDrugName,
       sku: suggestion.sku || matchedMaster?.sku || currentRow?.sku || '',
-      bentukSediaan: sediaanOrSatuan || matchedMaster?.satuan || 'Tablet',
-      kemasan: sediaanOrSatuan || matchedMaster?.kemasan || 'Box',
+      bentukSediaan: resolvedForm,
+      kemasan: resolvedKemasan,
       satuan: sediaanOrSatuan || matchedMaster?.satuan || 'Box',
       pabrik: suggestion.pabrik || matchedMaster?.pabrik || '-',
       hna,
@@ -331,9 +601,13 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
       diskonPct: diskon,
       hargaJadi,
       pbf,
-      pbfTerakhir: lastPurchase.pbf || matchedMaster?.pbf || '',
-      tanggal: lastPurchase.tanggal || matchedMaster?.tanggal || currentRow?.tanggal || '',
-      historyHarga: lastPurchase.historyHarga > 0 ? lastPurchase.historyHarga : (matchedMaster?.historyHarga || hargaJadi),
+      pbfTerakhir: resolvedLastPbf,
+      tanggal: resolvedLastTgl,
+      historyHarga: resolvedHistHarga,
+      pbfTerakhirOverride: undefined,
+      tanggalOverride: undefined,
+      historyHargaOverride: undefined,
+      isBarangBaru: false,
       catatan,
       stok: offer?.stok ?? suggestion.bestStock ?? (matchedMaster?.stok ?? 0),
       minta: currentRow?.minta && currentRow.minta > 0 ? currentRow.minta : 1,
@@ -348,16 +622,31 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
     // Autosearch and sync all drug columns & discount history on blur/enter
     if (!row.nama || row.nama.trim().length < 2) return;
 
+    let cleanInputName = row.nama.trim();
+    let explicitSatuan = '';
+    if (cleanInputName.includes(';') || cleanInputName.includes(',')) {
+      const parts = cleanInputName.split(/[;,]/);
+      cleanInputName = (parts[0] || '').trim();
+      explicitSatuan = (parts[1] || '').trim();
+    }
+
     // Detect physical dosage form without destroying the user's drug name
-    const parsed = parseDrugNameAndDosage(row.nama);
-    const effectiveName = parsed.cleanNama || row.nama;
+    const parsed = parseDrugNameAndDosage(cleanInputName);
+    const effectiveName = parsed.cleanNama || cleanInputName;
     const cleanDrug = effectiveName.trim().toLowerCase();
-    const rawDrug = row.nama.trim().toLowerCase();
+    const rawDrug = cleanInputName.toLowerCase();
 
     const updates: Partial<DrugCalculationRow> = {};
 
+    if (explicitSatuan) {
+      updates.nama = cleanInputName;
+      updates.satuan = explicitSatuan;
+      updates.bentukSediaan = explicitSatuan;
+      updates.kemasan = explicitSatuan;
+    }
+
     // Auto-populate bentukSediaan and satuan/kemasan
-    const sediaan = parsed.dosageForm || '';
+    const sediaan = explicitSatuan || parsed.dosageForm || '';
     if (sediaan) {
       if (!row.bentukSediaan) updates.bentukSediaan = sediaan;
       if (!row.satuan) updates.satuan = sediaan;
@@ -369,28 +658,32 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
 
     if (hasActivePbf && (!row.pbf || row.pbf === '-')) {
       updates.pbf = effectivePbf;
-      updates.pbfTerakhir = effectivePbf;
     }
 
-    // Check last purchase info to get true purchase history & discount
-    const lastPurchase = findLastPurchaseInfo(
-      {
-        ...row,
-        nama: effectiveName,
-      },
-      history,
-      masterList,
-      priceList
-    );
+    // Check Master List for SKU, pabrik, hna, stok (strictly form-aware via scoreDrugMatch)
+    const targetDescForBlur = {
+      sku: row.sku,
+      nama: cleanInputName,
+      satuan: updates.satuan || row.satuan,
+      kemasan: updates.kemasan || row.kemasan,
+      bentukSediaan: updates.bentukSediaan || row.bentukSediaan,
+    };
 
-    // Check Master List for SKU, pabrik, hna, stok
-    const matchedMaster = masterList.find(
-      (m) =>
-        (row.sku && m.sku && m.sku.toLowerCase() === row.sku.toLowerCase()) ||
-        m.nama.toLowerCase() === cleanDrug ||
-        m.nama.toLowerCase() === rawDrug ||
-        calculateDrugSimilarity(cleanDrug, m.nama.toLowerCase()) >= 0.7
-    );
+    let matchedMaster: MasterDrugItem | undefined;
+    let bestMasterScore = 0;
+    masterList.forEach((m) => {
+      const s = scoreDrugMatch(targetDescForBlur, {
+        sku: m.sku,
+        nama: m.nama,
+        satuan: m.satuan,
+        kemasan: m.kemasan,
+        bentukSediaan: m.bentukSediaan,
+      });
+      if (s >= 0.78 && s > bestMasterScore) {
+        bestMasterScore = s;
+        matchedMaster = m;
+      }
+    });
 
     if (matchedMaster) {
       if (!row.sku && matchedMaster.sku) updates.sku = matchedMaster.sku;
@@ -401,43 +694,69 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
       if (row.stok === undefined && matchedMaster.stok !== undefined) updates.stok = matchedMaster.stok;
     }
 
-    // Auto-populate last purchase date and history price if available
-    if (lastPurchase.tanggal && !row.tanggal) updates.tanggal = lastPurchase.tanggal;
-    if (lastPurchase.historyHarga > 0 && (!row.historyHarga || row.historyHarga <= 0)) {
-      updates.historyHarga = lastPurchase.historyHarga;
-    }
-    if (lastPurchase.pbf && (!row.pbfTerakhir || row.pbfTerakhir === '-')) {
-      updates.pbfTerakhir = lastPurchase.pbf;
+    // Check last purchase info to get true purchase history & discount
+    const lastPurchase = findLastPurchaseInfo(
+      {
+        ...row,
+        sku: updates.sku || row.sku,
+        nama: cleanInputName,
+        satuan: updates.satuan || row.satuan,
+        kemasan: updates.kemasan || row.kemasan,
+        bentukSediaan: updates.bentukSediaan || row.bentukSediaan,
+      },
+      history,
+      masterList,
+      priceList
+    );
+
+    // Auto-populate last purchase date, history price, and last PBF strictly from Riwayat before today
+    if (!row.isBarangBaru) {
+      if (row.tanggalOverride === undefined || row.tanggalOverride === null) {
+        updates.tanggal = lastPurchase.tanggal && lastPurchase.tanggal !== '-' ? lastPurchase.tanggal : '';
+      }
+      if (row.historyHargaOverride === undefined || row.historyHargaOverride === null) {
+        updates.historyHarga = lastPurchase.historyHarga > 0 ? lastPurchase.historyHarga : 0;
+      }
+      if (row.pbfTerakhirOverride === undefined || row.pbfTerakhirOverride === null) {
+        updates.pbfTerakhir = lastPurchase.pbf && lastPurchase.pbf !== '-' ? lastPurchase.pbf : '';
+      }
     }
 
     // 1. If an active PBF is set, prioritize finding an offer from this specific PBF!
     let matchedOfferFromActivePbf: PriceOfferItem | undefined;
     if (hasActivePbf && priceList && priceList.length > 0) {
       const pbfKey = effectivePbf.toLowerCase();
-      matchedOfferFromActivePbf = priceList.find((pl) => {
+      let bestOfferScore = 0;
+      priceList.forEach((pl) => {
         const plPbf = (pl.pbf || '').trim().toLowerCase();
-        if (plPbf !== pbfKey) return false;
-        const plName = (pl.nama || (pl as any).namaObat || '').trim().toLowerCase();
-        return (
-          plName === cleanDrug ||
-          plName === rawDrug ||
-          cleanDrug.includes(plName) ||
-          plName.includes(cleanDrug) ||
-          calculateDrugSimilarity(cleanDrug, plName) >= 0.65
+        if (plPbf !== pbfKey || pl.hna <= 0) return;
+        const plName = (pl.nama || (pl as any).namaObat || '').trim();
+        const s = scoreDrugMatch(
+          {
+            sku: updates.sku || row.sku,
+            nama: cleanInputName,
+            satuan: updates.satuan || row.satuan,
+            kemasan: updates.kemasan || row.kemasan,
+            bentukSediaan: updates.bentukSediaan || row.bentukSediaan,
+          },
+          { sku: pl.sku, nama: plName }
         );
+        if (s >= 0.78 && s > bestOfferScore) {
+          bestOfferScore = s;
+          matchedOfferFromActivePbf = pl;
+        }
       });
     }
 
     if (matchedOfferFromActivePbf) {
       const isPpn = row.includePpn !== false;
       const disc = (matchedOfferFromActivePbf as any).diskonPct ?? matchedOfferFromActivePbf.diskon ?? 0;
-      const hnaPlusPpn = isPpn ? Math.round(matchedOfferFromActivePbf.hna * 1.11) : matchedOfferFromActivePbf.hna;
+      const hnaPlusPpn = isPpn ? Math.round(matchedOfferFromActivePbf.hna * 1.11 * 100) / 100 : matchedOfferFromActivePbf.hna;
       const discFactor = (100 - disc) / 100;
       const nettoHna = matchedOfferFromActivePbf.hna * discFactor;
-      const hargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
+      const hargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
 
       updates.pbf = effectivePbf;
-      updates.pbfTerakhir = effectivePbf;
       updates.hna = matchedOfferFromActivePbf.hna;
       updates.diskonPct = disc;
       updates.hnaPlusPpn = hnaPlusPpn;
@@ -446,13 +765,23 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
         updates.sku = matchedOfferFromActivePbf.sku;
       }
       if (!row.catatan) {
-        updates.catatan = `PBF: ${effectivePbf} (HNA Rp ${Math.round(matchedOfferFromActivePbf.hna).toLocaleString('id-ID')}${disc > 0 ? ` Disc ${disc}%` : ''})`;
+        updates.catatan = `PBF: ${effectivePbf} (HNA Rp ${formatMoney(matchedOfferFromActivePbf.hna)}${disc > 0 ? ` Disc ${disc}%` : ''})`;
       }
     } else {
       // 2. Check best price across all PBFs or from purchase history / master
-      const bestResult =
-        findBestPriceForDrug(row.nama, priceList, row.hna, row.diskonPct, effectivePbf || row.pbf) ||
-        findBestPriceForDrug(effectiveName, priceList, row.hna, row.diskonPct, effectivePbf || row.pbf);
+      const bestResult = findBestPriceForDrug(
+        cleanInputName || row.nama,
+        priceList,
+        row.hna,
+        row.diskonPct,
+        effectivePbf || row.pbf,
+        {
+          sku: updates.sku || row.sku,
+          satuan: updates.satuan || row.satuan,
+          kemasan: updates.kemasan || row.kemasan,
+          bentukSediaan: updates.bentukSediaan || row.bentukSediaan,
+        }
+      );
 
       if (bestResult && bestResult.hasMatch) {
         const isPpn = row.includePpn !== false;
@@ -462,16 +791,15 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
         }
         const discFactor = (100 - effectiveDisc) / 100;
         const nettoHna = bestResult.bestHna * discFactor;
-        const hargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
+        const hargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
 
         if (!hasActivePbf) {
           if (!row.pbf || !row.hna || row.hna === 0) {
             updates.hna = bestResult.bestHna;
-            updates.hnaPlusPpn = isPpn ? Math.round(bestResult.bestHna * 1.11) : bestResult.bestHna;
+            updates.hnaPlusPpn = isPpn ? Math.round(bestResult.bestHna * 1.11 * 100) / 100 : bestResult.bestHna;
             updates.diskonPct = effectiveDisc;
             updates.hargaJadi = hargaJadi;
             updates.pbf = bestResult.bestPbfName;
-            updates.pbfTerakhir = bestResult.bestPbfName;
             if (bestResult.bestOffer?.sku && !row.sku) updates.sku = bestResult.bestOffer.sku;
             if (!row.catatan) {
               updates.catatan = `Saran PBF: ${bestResult.bestPbfName} (Termurah di Pricelist)`;
@@ -479,10 +807,9 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
           }
         } else {
           updates.pbf = effectivePbf;
-          updates.pbfTerakhir = effectivePbf;
           if (!row.hna || row.hna === 0) {
             updates.hna = bestResult.bestHna;
-            updates.hnaPlusPpn = isPpn ? Math.round(bestResult.bestHna * 1.11) : bestResult.bestHna;
+            updates.hnaPlusPpn = isPpn ? Math.round(bestResult.bestHna * 1.11 * 100) / 100 : bestResult.bestHna;
             updates.diskonPct = effectiveDisc;
             updates.hargaJadi = hargaJadi;
             if (!row.catatan) {
@@ -499,17 +826,14 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
         }
         const discFactor = (100 - disc) / 100;
         const nettoHna = matchedMaster.hna * discFactor;
-        const hargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
+        const hargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
 
         updates.hna = matchedMaster.hna;
-        updates.hnaPlusPpn = isPpn ? Math.round(matchedMaster.hna * 1.11) : matchedMaster.hna;
+        updates.hnaPlusPpn = isPpn ? Math.round(matchedMaster.hna * 1.11 * 100) / 100 : matchedMaster.hna;
         updates.diskonPct = disc;
         updates.hargaJadi = hargaJadi;
         if (!row.pbf) {
           updates.pbf = hasActivePbf ? effectivePbf : (matchedMaster.pbf || 'Distributor Utama');
-        }
-        if (!row.pbfTerakhir && matchedMaster.pbf) {
-          updates.pbfTerakhir = matchedMaster.pbf;
         }
       } else if (hasActivePbf && !row.pbf) {
         updates.pbf = effectivePbf;
@@ -647,17 +971,36 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
         {/* Header info bar */}
         <div className="bg-white/[0.06] backdrop-blur-md px-4 py-3 border-b border-white/10 flex flex-wrap justify-between items-center gap-2 text-xs">
           <div className="flex items-center gap-2 flex-wrap">
-            <span
-              className={`px-3 py-1 rounded-full font-bold uppercase tracking-wider text-[10px] backdrop-blur-md ${
-                category === 'prekursor'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                  : category === 'oot'
-                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                  : 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/30'
-              }`}
-            >
-              Kategori: {category}
-            </span>
+            {onOpenCategoryMenu ? (
+              <button
+                type="button"
+                onClick={onOpenCategoryMenu}
+                title="Buka Menu Bertingkat Kategori SP (Reguler, Prekursor, OOT)"
+                className={`px-3 py-1.5 rounded-xl font-bold uppercase tracking-wider text-[10px] backdrop-blur-md transition flex items-center gap-1.5 cursor-pointer border shadow-md hover:scale-105 active:scale-95 ${
+                  category === 'prekursor'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30'
+                    : category === 'oot'
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30'
+                    : 'bg-indigo-500/20 text-indigo-300 border-indigo-400/40 hover:bg-indigo-500/30'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Kategori: {category}</span>
+                <ChevronDown className="w-3 h-3 opacity-70" />
+              </button>
+            ) : (
+              <span
+                className={`px-3 py-1 rounded-full font-bold uppercase tracking-wider text-[10px] backdrop-blur-md ${
+                  category === 'prekursor'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                    : category === 'oot'
+                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                    : 'bg-indigo-500/20 text-indigo-300 border border-indigo-400/30'
+                }`}
+              >
+                Kategori: {category}
+              </span>
+            )}
             <span className="text-slate-300 font-medium">
               Sheet Perhitungan &bull; {rows.length} Baris Obat
             </span>
@@ -694,12 +1037,50 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
               </button>
             </div>
 
+            {/* Toggle View: Bandingkan Penawaran PBF Price List */}
+            <button
+              type="button"
+              onClick={() => setShowCompareOffers((prev) => !prev)}
+              className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl font-bold border transition cursor-pointer backdrop-blur-md active:scale-95 ${
+                showCompareOffers
+                  ? 'bg-gradient-to-r from-teal-500 to-emerald-600 text-white border-teal-300/40 shadow-md shadow-teal-500/25 ring-2 ring-teal-400/30'
+                  : 'bg-white/5 hover:bg-white/10 text-slate-300 border-white/10 hover:text-white'
+              }`}
+              title="Bandingkan langsung baris obat saat ini dengan harga penawaran PBF terbaik lainnya dari daftar Price List tanpa harus keluar ke tab Komparasi"
+            >
+              <Scale className="w-3.5 h-3.5 text-teal-300" />
+              <span>Bandingkan PBF</span>
+              {showCompareOffers ? (
+                <span className="bg-emerald-300 text-slate-950 text-[10px] px-1.5 py-0.2 rounded-full font-black">
+                  AKTIF
+                </span>
+              ) : (
+                <span className="bg-white/10 text-slate-400 text-[10px] px-1.5 py-0.2 rounded-full font-semibold">
+                  OFF
+                </span>
+              )}
+            </button>
+
+            {/* Scan Hasil Download Button */}
+            {onOpenScanDownloadModal && (
+              <button
+                type="button"
+                id="perhitungan-scan-download-btn"
+                onClick={onOpenScanDownloadModal}
+                className="flex items-center gap-1.5 text-xs bg-teal-600/25 hover:bg-teal-600/40 text-teal-200 border border-teal-400/35 px-3 py-1.5 rounded-xl font-bold transition cursor-pointer backdrop-blur-md whitespace-nowrap shrink-0"
+                title="Pindai ulang file hasil download (PNG, JPG, PDF, atau Excel) untuk revisi cepat tanpa mengetik ulang"
+              >
+                <ScanLine className="w-3.5 h-3.5 text-teal-300" />
+                <span>Scan Hasil Download</span>
+              </button>
+            )}
+
             {/* Auto Best Price Button */}
             {onApplyAllBestPrices && (
               <button
                 type="button"
                 onClick={onApplyAllBestPrices}
-                className="flex items-center gap-1.5 text-xs bg-gradient-to-r from-amber-500 to-indigo-600 hover:from-amber-400 hover:to-indigo-500 text-white px-3 py-1.5 rounded-xl font-bold border border-amber-300/30 shadow-md shadow-indigo-500/20 transition cursor-pointer backdrop-blur-md"
+                className="flex items-center gap-1.5 text-xs bg-gradient-to-r from-amber-500 to-indigo-600 hover:from-amber-400 hover:to-indigo-500 text-white px-3 py-1.5 rounded-xl font-bold border border-amber-300/30 shadow-md shadow-indigo-500/20 transition cursor-pointer backdrop-blur-md whitespace-nowrap shrink-0"
                 title="Terapkan harga dan distributor termurah dari data Komparasi PBF ke seluruh obat di lembar ini"
               >
                 <Zap className="w-3.5 h-3.5 text-amber-200" />
@@ -722,21 +1103,20 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
         {(viewMode === 'card' || (viewMode === 'auto' && typeof window !== 'undefined' && window.innerWidth < 640)) && (
           <div className="p-3 sm:p-4 space-y-3.5 sm:hidden">
             {rows.map((row, idx) => {
-              const isPpn = row.includePpn !== false;
-              const diskonRp = (row.hna || 0) * ((row.diskonPct || 0) / 100);
-              const hnaStlhDiskon = (row.hna || 0) - diskonRp;
-              const hpp = isPpn ? hnaStlhDiskon * 1.11 : hnaStlhDiskon;
-              const subtotal = hpp * (row.beli || 0);
-
-              const bestResult = row.nama && row.nama.trim().length > 1
-                ? findBestPriceForDrug(row.nama, priceList, row.hna, row.diskonPct, row.pbf)
-                : null;
-              const hasBetterOffer = bestResult && bestResult.hasMatch && !bestResult.isCurrentBest && bestResult.bestOffer;
+              const meta = rowAnalyticsMap.get(row.id);
+              const isPpn = meta ? meta.isPpn : row.includePpn !== false;
+              const diskonRp = meta ? meta.diskonRp : 0;
+              const hnaStlhDiskon = meta ? meta.hnaStlhDiskon : 0;
+              const hpp = meta ? meta.hpp : 0;
+              const subtotal = meta ? meta.subtotal : 0;
+              const bestResult = meta ? meta.bestResult : null;
+              const hasBetterOffer = meta ? meta.hasBetterOffer : false;
+              const effHist = meta?.effHist;
 
               return (
                 <div
                   key={row.id}
-                  className="bg-white/5 border border-white/10 rounded-2xl p-3.5 space-y-3 backdrop-blur-xl shadow-lg relative"
+                  className="bg-slate-900/70 border border-white/10 rounded-2xl p-3.5 space-y-3 shadow-md relative"
                 >
                   {/* Top card header */}
                   <div className="flex justify-between items-center gap-2 border-b border-white/10 pb-2">
@@ -796,12 +1176,12 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                     />
 
                     {/* Best Price Available Banner on Card */}
-                    {hasBetterOffer && bestResult.bestOffer && (
-                      <div className="mt-2 flex items-center justify-between gap-2 text-xs bg-emerald-500/15 border border-emerald-500/30 rounded-xl p-2 text-emerald-300 backdrop-blur-md">
+                    {hasBetterOffer && bestResult?.bestOffer && (
+                      <div className="mt-2 flex items-center justify-between gap-2 text-xs bg-emerald-950/60 border border-emerald-500/30 rounded-xl p-2 text-emerald-300">
                         <div className="flex items-center gap-1.5">
                           <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
                           <span className="text-[11px] leading-tight">
-                            <strong>{bestResult.bestPbfName}</strong> HPP: Rp {Math.round(bestResult.bestHpp).toLocaleString('id-ID')} &bull; Hemat Rp {Math.round(bestResult.savingsRp).toLocaleString('id-ID')}/u
+                            <strong>{bestResult.bestPbfName}</strong> HPP: Rp {formatMoney(bestResult.bestHpp)} &bull; Hemat Rp {formatMoney(bestResult.savingsRp)}/u
                           </span>
                         </div>
                         <button
@@ -809,14 +1189,14 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                           onClick={() => {
                             const isRowPpn = row.includePpn !== false;
                             onUpdateRow(row.id, 'hna', bestResult.bestHna);
-                            onUpdateRow(row.id, 'hnaPlusPpn', isRowPpn ? Math.round(bestResult.bestHna * 1.11) : bestResult.bestHna);
+                            onUpdateRow(row.id, 'hnaPlusPpn', isRowPpn ? Math.round(bestResult.bestHna * 1.11 * 100) / 100 : bestResult.bestHna);
                             onUpdateRow(row.id, 'diskonPct', bestResult.bestDiskon);
                             onUpdateRow(row.id, 'pbf', bestResult.bestPbfName);
                             if (bestResult.bestOffer?.sku) onUpdateRow(row.id, 'sku', bestResult.bestOffer.sku);
                             onUpdateRow(
                               row.id,
                               'catatan',
-                              `PBF Termurah: ${bestResult.bestPbfName} (HNA Rp ${Math.round(bestResult.bestHna).toLocaleString('id-ID')}${bestResult.bestDiskon > 0 ? ` Disc ${bestResult.bestDiskon}%` : ''})`
+                              `PBF Termurah: ${bestResult.bestPbfName} (HNA Rp ${formatMoney(bestResult.bestHna)}${bestResult.bestDiskon > 0 ? ` Disc ${bestResult.bestDiskon}%` : ''})`
                             );
                           }}
                           className="px-2.5 py-1 bg-emerald-500/40 hover:bg-emerald-500/60 text-white rounded-lg font-bold text-xs shrink-0"
@@ -929,7 +1309,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                                           : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
                                       }`}
                                     >
-                                      {off.pbf}: Rp {Math.round(off.hpp).toLocaleString('id-ID')}
+                                      {off.pbf}: Rp {formatMoney(off.hpp)}
                                       {off.diskon > 0 ? ` (-${off.diskon}%)` : ''}
                                     </button>
                                   ))}
@@ -956,11 +1336,12 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                     <BentukSediaanInput
                       value={row.bentukSediaan || ''}
                       onChange={(val) => {
-                        onUpdateRow(row.id, 'bentukSediaan' as any, val);
+                        const updates: Partial<DrugCalculationRow> = { bentukSediaan: val };
                         if (!row.satuan && !row.kemasan) {
-                          onUpdateRow(row.id, 'satuan' as any, val);
-                          onUpdateRow(row.id, 'kemasan', val);
+                          updates.satuan = val;
+                          updates.kemasan = val;
                         }
+                        (onUpdateRow as any)(row.id, updates);
                       }}
                       onApplyToName={(sediaan) => {
                         if (!row.nama.toLowerCase().includes(sediaan.toLowerCase())) {
@@ -1023,8 +1404,10 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                       <SatuanAutocompleteInput
                         value={row.kemasan || (row as any).satuan || ''}
                         onChange={(val) => {
-                          onUpdateRow(row.id, 'kemasan', val);
-                          onUpdateRow(row.id, 'satuan' as any, val);
+                          (onUpdateRow as any)(row.id, {
+                            kemasan: val,
+                            satuan: val,
+                          });
                         }}
                         onSaveUnit={onSaveUnit}
                         unitsList={unitsList}
@@ -1035,9 +1418,22 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
 
                     <div>
                       <div className="flex justify-between items-center mb-1">
-                        <label className="block text-[10px] text-slate-400 font-medium">
-                          DISTRIBUTOR (PBF):
-                        </label>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <label className="block text-[10px] text-slate-400 font-medium">
+                            DISTRIBUTOR (PBF):
+                          </label>
+                          {(() => {
+                            const displayLastPbf = effHist?.effectivePbfTerakhir;
+                            return displayLastPbf && displayLastPbf !== '-' ? (
+                              <span
+                                className="text-[9px] text-teal-300 bg-teal-500/15 border border-teal-500/30 px-1.5 py-0.2 rounded font-semibold truncate max-w-[130px]"
+                                title={`PBF Terakhir Beli (Riwayat < Hari Ini): ${displayLastPbf}`}
+                              >
+                                Terakhir: {displayLastPbf}
+                              </span>
+                            ) : null;
+                          })()}
+                        </div>
                         {row.pbf && (
                           <button
                             type="button"
@@ -1059,21 +1455,28 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                             return;
                           }
                           const pbfKey = trimmed.toLowerCase();
-                          const cleanDrug = (row.nama || '').trim().toLowerCase();
-                          const offer = priceList?.find(
-                            (pl) =>
-                              (pl.pbf || '').trim().toLowerCase() === pbfKey &&
-                              (((pl.nama || (pl as any).namaObat || '').trim().toLowerCase() === cleanDrug) ||
-                                calculateDrugSimilarity(cleanDrug, (pl.nama || (pl as any).namaObat || '').trim().toLowerCase()) >= 0.65)
-                          );
+                          let offer: PriceOfferItem | undefined;
+                          let bestScore = 0;
+                          priceList?.forEach((pl) => {
+                            if ((pl.pbf || '').trim().toLowerCase() !== pbfKey || pl.hna <= 0) return;
+                            const plName = (pl.nama || (pl as any).namaObat || '').trim();
+                            const s = scoreDrugMatch(
+                              { sku: row.sku, nama: row.nama, satuan: row.satuan, kemasan: row.kemasan, bentukSediaan: row.bentukSediaan },
+                              { sku: pl.sku, nama: plName }
+                            );
+                            if (s >= 0.78 && s > bestScore) {
+                              bestScore = s;
+                              offer = pl;
+                            }
+                          });
 
                           if (offer) {
                             const disc = (offer as any).diskonPct ?? offer.diskon ?? 0;
                             const isPpn = row.includePpn !== false;
-                            const hnaPlusPpn = isPpn ? Math.round(offer.hna * 1.11) : offer.hna;
+                            const hnaPlusPpn = isPpn ? Math.round(offer.hna * 1.11 * 100) / 100 : offer.hna;
                             const discFactor = (100 - disc) / 100;
                             const nettoHna = offer.hna * discFactor;
-                            const newHargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
+                            const newHargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
                             (onUpdateRow as any)(row.id, {
                               pbf: trimmed,
                               hna: offer.hna,
@@ -1088,10 +1491,10 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                         onAutoRegisterPbf={onAutoRegisterPbf}
                         onSelectOffer={(offer) => {
                           const isPpn = row.includePpn !== false;
-                          const hnaPlusPpn = isPpn ? Math.round(offer.hna * 1.11) : offer.hna;
+                          const hnaPlusPpn = isPpn ? Math.round(offer.hna * 1.11 * 100) / 100 : offer.hna;
                           const discFactor = (100 - offer.diskonPct) / 100;
                           const nettoHna = offer.hna * discFactor;
-                          const newHargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
+                          const newHargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
                           (onUpdateRow as any)(row.id, {
                             pbf: offer.pbf,
                             hna: offer.hna,
@@ -1103,6 +1506,10 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                         suppliers={suppliers}
                         priceList={priceList}
                         drugName={row.nama}
+                        drugKemasan={row.kemasan}
+                        drugSatuan={row.satuan}
+                        drugBentukSediaan={row.bentukSediaan}
+                        drugSku={row.sku}
                         placeholder="Cari / pilih distributor PBF..."
                       />
                     </div>
@@ -1167,7 +1574,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                         value={
                           row.hnaPlusPpn !== undefined && row.hnaPlusPpn > 0
                             ? row.hnaPlusPpn
-                            : (isPpn ? Math.round((row.hna || 0) * 1.11) : (row.hna || 0))
+                            : (isPpn ? Math.round((row.hna || 0) * 1.11 * 100) / 100 : (row.hna || 0))
                         }
                         onChange={(val) => handleHnaPlusPpnChange(row.id, val, isPpn)}
                         placeholder="0"
@@ -1201,7 +1608,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                         <label className="block text-[9px] text-slate-300 font-bold">DISKON (%)</label>
                         {diskonRp > 0 && (
                           <span className="text-[8px] text-rose-300 font-mono">
-                            -Rp {Math.round(diskonRp).toLocaleString('id-ID')}
+                            -Rp {formatMoney(diskonRp)}
                           </span>
                         )}
                       </div>
@@ -1234,7 +1641,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                             : 'bg-amber-500/15 border-amber-500/30 text-amber-200'
                         }`}
                       >
-                        Rp {Math.round(hpp).toLocaleString('id-ID')}
+                        Rp {formatMoney(hpp)}
                       </div>
                     </div>
                   </div>
@@ -1245,9 +1652,20 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                       Subtotal {isPpn ? '(+PPN)' : '(Harga Jadi)'}:
                     </span>
                     <span className="text-base font-mono font-extrabold text-white">
-                      Rp {Math.round(subtotal).toLocaleString('id-ID')}
+                      Rp {formatMoney(subtotal)}
                     </span>
                   </div>
+
+                  {/* Inline PBF Comparison Panel if Toggle is Active */}
+                  {showCompareOffers && row.nama && row.nama.trim().length > 1 && (
+                    <div className="mt-3 p-3 rounded-2xl bg-slate-900/90 border border-teal-500/40 shadow-inner">
+                      <InlinePriceListComparison
+                        row={row}
+                        priceList={priceList}
+                        onUpdateRow={onUpdateRow}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1278,23 +1696,23 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
               </thead>
               <tbody className="divide-y divide-white/5">
                 {rows.map((row, idx) => {
-                  const isPpn = row.includePpn !== false;
-                  const diskonRp = (row.hna || 0) * ((row.diskonPct || 0) / 100);
-                  const hnaStlhDiskon = (row.hna || 0) - diskonRp;
-                  const hpp = isPpn ? hnaStlhDiskon * 1.11 : hnaStlhDiskon;
-                  const subtotal = hpp * (row.beli || 0);
-
-                  const bestResult = row.nama && row.nama.trim().length > 1
-                    ? findBestPriceForDrug(row.nama, priceList, row.hna, row.diskonPct, row.pbf)
-                    : null;
-                  const hasBetterOffer = bestResult && bestResult.hasMatch && !bestResult.isCurrentBest && bestResult.bestOffer;
+                  const meta = rowAnalyticsMap.get(row.id);
+                  const isPpn = meta ? meta.isPpn : row.includePpn !== false;
+                  const diskonRp = meta ? meta.diskonRp : 0;
+                  const hnaStlhDiskon = meta ? meta.hnaStlhDiskon : 0;
+                  const hpp = meta ? meta.hpp : 0;
+                  const subtotal = meta ? meta.subtotal : 0;
+                  const bestResult = meta ? meta.bestResult : null;
+                  const hasBetterOffer = meta ? meta.hasBetterOffer : false;
+                  const effHist = meta?.effHist;
 
                   return (
-                    <tr key={row.id} className="hover:bg-white/[0.05] transition-colors group">
-                      {/* Index */}
-                      <td className="p-2.5 text-center font-bold text-slate-400 font-mono">
-                        {idx + 1}
-                      </td>
+                    <React.Fragment key={row.id}>
+                      <tr className="hover:bg-white/[0.05] transition-colors group">
+                        {/* Index */}
+                        <td className="p-2.5 text-center font-bold text-slate-400 font-mono">
+                          {idx + 1}
+                        </td>
 
                       {/* SKU */}
                       <td className="p-2.5">
@@ -1303,7 +1721,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                           value={row.sku || ''}
                           onChange={(e) => onUpdateRow(row.id, 'sku', e.target.value)}
                           placeholder="SKU-..."
-                          className="w-full p-2 bg-white/5 border border-white/10 rounded-xl text-indigo-300 font-mono font-bold text-[11px] focus:outline-hidden focus:border-indigo-400 focus:bg-white/10 backdrop-blur-md"
+                          className="w-full p-2 bg-slate-900/70 border border-white/10 rounded-xl text-indigo-300 font-mono font-bold text-[11px] focus:outline-hidden focus:border-indigo-400 focus:bg-slate-900"
                         />
                       </td>
 
@@ -1324,17 +1742,17 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                             }}
                             onBlur={() => handleDrugNameBlur(row)}
                             placeholder="Ketik nama obat..."
-                            className="w-full p-2 bg-white/5 border border-white/10 rounded-xl text-white font-medium focus:outline-hidden focus:border-indigo-400 focus:bg-white/10 backdrop-blur-md"
+                            className="w-full p-2 bg-slate-900/70 border border-white/10 rounded-xl text-white font-medium focus:outline-hidden focus:border-indigo-400 focus:bg-slate-900"
                           />
 
                           {/* Best Price Available Mini Badge */}
-                          {hasBetterOffer && bestResult.bestOffer && (
-                            <div className="mt-1 flex items-center justify-between gap-1 text-[10px] bg-emerald-500/15 border border-emerald-500/30 rounded-lg px-2 py-0.5 text-emerald-300 backdrop-blur-md">
+                          {hasBetterOffer && bestResult?.bestOffer && (
+                            <div className="mt-1 flex items-center justify-between gap-1 text-[10px] bg-emerald-950/60 border border-emerald-500/30 rounded-lg px-2 py-0.5 text-emerald-300">
                               <div className="flex items-center gap-1 truncate">
                                 <Sparkles className="w-3 h-3 text-emerald-400 shrink-0" />
                                 <span className="truncate">
-                                  <strong>{bestResult.bestPbfName}</strong>: Rp {Math.round(bestResult.bestHna).toLocaleString('id-ID')}
-                                  {bestResult.bestDiskon > 0 ? ` (${bestResult.bestDiskon}%)` : ''} &bull; Hemat Rp {Math.round(bestResult.savingsRp).toLocaleString('id-ID')}/u
+                                  <strong>{bestResult.bestPbfName}</strong>: Rp {formatMoney(bestResult.bestHna)}
+                                  {bestResult.bestDiskon > 0 ? ` (${bestResult.bestDiskon}%)` : ''} &bull; Hemat Rp {formatMoney(bestResult.savingsRp)}/u
                                 </span>
                               </div>
                               <button
@@ -1342,14 +1760,14 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                                 onClick={() => {
                                   const isRowPpn = row.includePpn !== false;
                                   onUpdateRow(row.id, 'hna', bestResult.bestHna);
-                                  onUpdateRow(row.id, 'hnaPlusPpn', isRowPpn ? Math.round(bestResult.bestHna * 1.11) : bestResult.bestHna);
+                                  onUpdateRow(row.id, 'hnaPlusPpn', isRowPpn ? Math.round(bestResult.bestHna * 1.11 * 100) / 100 : bestResult.bestHna);
                                   onUpdateRow(row.id, 'diskonPct', bestResult.bestDiskon);
                                   onUpdateRow(row.id, 'pbf', bestResult.bestPbfName);
                                   if (bestResult.bestOffer?.sku) onUpdateRow(row.id, 'sku', bestResult.bestOffer.sku);
                                   onUpdateRow(
                                     row.id,
                                     'catatan',
-                                    `PBF Termurah: ${bestResult.bestPbfName} (HNA Rp ${Math.round(bestResult.bestHna).toLocaleString('id-ID')}${bestResult.bestDiskon > 0 ? ` Disc ${bestResult.bestDiskon}%` : ''})`
+                                    `PBF Termurah: ${bestResult.bestPbfName} (HNA Rp ${formatMoney(bestResult.bestHna)}${bestResult.bestDiskon > 0 ? ` Disc ${bestResult.bestDiskon}%` : ''})`
                                   );
                                 }}
                                 title="Terapkan harga termurah dari PBF ini"
@@ -1463,7 +1881,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                                                 : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
                                             }`}
                                           >
-                                            {off.pbf}: Rp {Math.round(off.hpp).toLocaleString('id-ID')}
+                                            {off.pbf}: Rp {formatMoney(off.hpp)}
                                             {off.diskon > 0 ? ` (-${off.diskon}%)` : ''}
                                           </button>
                                         ))}
@@ -1481,11 +1899,12 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                               <BentukSediaanInput
                                 value={row.bentukSediaan || ''}
                                 onChange={(val) => {
-                                  onUpdateRow(row.id, 'bentukSediaan' as any, val);
+                                  const updates: Partial<DrugCalculationRow> = { bentukSediaan: val };
                                   if (!row.satuan && !row.kemasan) {
-                                    onUpdateRow(row.id, 'satuan' as any, val);
-                                    onUpdateRow(row.id, 'kemasan', val);
+                                    updates.satuan = val;
+                                    updates.kemasan = val;
                                   }
+                                  (onUpdateRow as any)(row.id, updates);
                                 }}
                                 onApplyToName={(sediaan) => {
                                   if (!row.nama.toLowerCase().includes(sediaan.toLowerCase())) {
@@ -1506,11 +1925,12 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                                     key={short}
                                     type="button"
                                     onClick={() => {
-                                      onUpdateRow(row.id, 'bentukSediaan' as any, full);
+                                      const updates: Partial<DrugCalculationRow> = { bentukSediaan: full };
                                       if (!row.satuan && !row.kemasan) {
-                                        onUpdateRow(row.id, 'satuan' as any, full);
-                                        onUpdateRow(row.id, 'kemasan', full);
+                                        updates.satuan = full;
+                                        updates.kemasan = full;
                                       }
+                                      (onUpdateRow as any)(row.id, updates);
                                     }}
                                     className={`px-1.5 py-0.5 rounded text-[9px] font-bold border transition cursor-pointer ${
                                       isSel
@@ -1534,7 +1954,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                           value={
                             row.hnaPlusPpn !== undefined && row.hnaPlusPpn > 0
                               ? row.hnaPlusPpn
-                              : (isPpn ? Math.round((row.hna || 0) * 1.11) : (row.hna || 0))
+                              : (isPpn ? Math.round((row.hna || 0) * 1.11 * 100) / 100 : (row.hna || 0))
                           }
                           onChange={(val) => handleHnaPlusPpnChange(row.id, val, isPpn)}
                           placeholder="0"
@@ -1567,12 +1987,12 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
 
                       {/* Potongan Rp */}
                       <td className="p-2.5 text-right font-mono text-slate-400">
-                        Rp {Math.round(diskonRp).toLocaleString('id-ID')}
+                        Rp {formatMoney(diskonRp)}
                       </td>
 
                       {/* HNA Setelah Diskon */}
                       <td className="p-2.5 text-right font-mono text-slate-200 font-medium">
-                        Rp {Math.round(hnaStlhDiskon).toLocaleString('id-ID')}
+                        Rp {formatMoney(hnaStlhDiskon)}
                       </td>
 
                       {/* HPP (+PPN 11% / Harga Jadi) with PPN Toggle Button */}
@@ -1600,7 +2020,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                             <span>{isPpn ? 'PPN 11%' : 'Harga Jadi'}</span>
                           </button>
                           <span>
-                            Rp {Math.round(hpp).toLocaleString('id-ID')}
+                            Rp {formatMoney(hpp)}
                           </span>
                         </div>
                       </td>
@@ -1616,18 +2036,27 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                             onUpdateRow(row.id, 'beli', val);
                             onUpdateRow(row.id, 'minta', val);
                           }}
-                          className="w-16 p-2 bg-indigo-500/20 border border-indigo-400/40 rounded-xl text-center font-mono font-extrabold text-indigo-200 focus:outline-hidden focus:border-indigo-300 backdrop-blur-md"
+                          className="w-16 p-2 bg-indigo-500/20 border border-indigo-400/40 rounded-xl text-center font-mono font-extrabold text-indigo-200 focus:outline-hidden focus:border-indigo-300"
                         />
                       </td>
 
                       {/* Subtotal */}
                       <td className="p-2.5 text-right font-mono font-extrabold text-white">
-                        Rp {Math.round(subtotal).toLocaleString('id-ID')}
+                        Rp {formatMoney(subtotal)}
                       </td>
 
                       {/* Distributor (PBF) dedicated column */}
                       <td className="p-2.5">
                         <div className="space-y-1 min-w-[200px]">
+                          {(() => {
+                            const displayLastPbf = effHist?.effectivePbfTerakhir;
+                            return displayLastPbf && displayLastPbf !== '-' ? (
+                              <div className="flex items-center gap-1 text-[10px] text-teal-300 bg-teal-500/10 px-2 py-0.5 rounded border border-teal-500/20">
+                                <span className="text-slate-400">PBF Terakhir:</span>
+                                <span className="font-semibold text-teal-200 truncate">{displayLastPbf}</span>
+                              </div>
+                            ) : null;
+                          })()}
                           <div className="flex items-center gap-1">
                             <div className="flex-1">
                               <PbfAutocompleteInput
@@ -1639,46 +2068,48 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                                     return;
                                   }
                                   const pbfKey = trimmed.toLowerCase();
-                                  const cleanDrug = (row.nama || '').trim().toLowerCase();
-                                  const offer = priceList?.find(
-                                    (pl) =>
-                                      (pl.pbf || '').trim().toLowerCase() === pbfKey &&
-                                      (((pl.nama || (pl as any).namaObat || '').trim().toLowerCase() === cleanDrug) ||
-                                        calculateDrugSimilarity(cleanDrug, (pl.nama || (pl as any).namaObat || '').trim().toLowerCase()) >= 0.65)
-                                  );
+                                  let offer: PriceOfferItem | undefined;
+                                  let bestScore = 0;
+                                  priceList?.forEach((pl) => {
+                                    if ((pl.pbf || '').trim().toLowerCase() !== pbfKey || pl.hna <= 0) return;
+                                    const plName = (pl.nama || (pl as any).namaObat || '').trim();
+                                    const s = scoreDrugMatch(
+                                      { sku: row.sku, nama: row.nama, satuan: row.satuan, kemasan: row.kemasan, bentukSediaan: row.bentukSediaan },
+                                      { sku: pl.sku, nama: plName }
+                                    );
+                                    if (s >= 0.78 && s > bestScore) {
+                                      bestScore = s;
+                                      offer = pl;
+                                    }
+                                  });
 
                                   if (offer) {
                                     const disc = (offer as any).diskonPct ?? offer.diskon ?? 0;
                                     const isPpn = row.includePpn !== false;
-                                    const hnaPlusPpn = isPpn ? Math.round(offer.hna * 1.11) : offer.hna;
+                                    const hnaPlusPpn = isPpn ? Math.round(offer.hna * 1.11 * 100) / 100 : offer.hna;
                                     const discFactor = (100 - disc) / 100;
                                     const nettoHna = offer.hna * discFactor;
-                                    const newHargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
+                                    const newHargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
                                     (onUpdateRow as any)(row.id, {
                                       pbf: trimmed,
-                                      pbfTerakhir: trimmed,
                                       hna: offer.hna,
                                       diskonPct: disc,
                                       hnaPlusPpn,
                                       hargaJadi: newHargaJadi,
                                     });
                                   } else {
-                                    (onUpdateRow as any)(row.id, {
-                                      pbf: trimmed,
-                                      pbfTerakhir: trimmed,
-                                    });
+                                    onUpdateRow(row.id, 'pbf', trimmed);
                                   }
                                 }}
                                 onAutoRegisterPbf={onAutoRegisterPbf}
                                 onSelectOffer={(offer) => {
                                   const isPpn = row.includePpn !== false;
-                                  const hnaPlusPpn = isPpn ? Math.round(offer.hna * 1.11) : offer.hna;
+                                  const hnaPlusPpn = isPpn ? Math.round(offer.hna * 1.11 * 100) / 100 : offer.hna;
                                   const discFactor = (100 - offer.diskonPct) / 100;
                                   const nettoHna = offer.hna * discFactor;
-                                  const newHargaJadi = Math.round(isPpn ? nettoHna * 1.11 : nettoHna);
+                                  const newHargaJadi = Math.round((isPpn ? nettoHna * 1.11 : nettoHna) * 100) / 100;
                                   (onUpdateRow as any)(row.id, {
                                     pbf: offer.pbf,
-                                    pbfTerakhir: offer.pbf,
                                     hna: offer.hna,
                                     diskonPct: offer.diskonPct,
                                     hnaPlusPpn,
@@ -1688,6 +2119,10 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                                 suppliers={suppliers}
                                 priceList={priceList}
                                 drugName={row.nama}
+                                drugKemasan={row.kemasan}
+                                drugSatuan={row.satuan}
+                                drugBentukSediaan={row.bentukSediaan}
+                                drugSku={row.sku}
                                 compact={true}
                                 placeholder="Pilih PBF..."
                               />
@@ -1726,7 +2161,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                             value={row.catatan || ''}
                             onChange={(e) => onUpdateRow(row.id, 'catatan', e.target.value)}
                             placeholder="Catatan SP..."
-                            className="w-full p-2 bg-white/5 border border-white/10 rounded-xl text-slate-200 text-xs focus:outline-hidden focus:border-indigo-400 focus:bg-white/10 backdrop-blur-md"
+                            className="w-full p-2 bg-slate-900/70 border border-white/10 rounded-xl text-slate-200 text-xs focus:outline-hidden focus:border-indigo-400 focus:bg-slate-900"
                           />
                         </div>
                       </td>
@@ -1753,7 +2188,21 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                         </div>
                       </td>
                     </tr>
-                  );
+
+                    {/* Inline PBF Comparison Sub-row if Toggle is Active */}
+                    {showCompareOffers && row.nama && row.nama.trim().length > 1 && (
+                      <tr className="bg-slate-900/80 border-b border-teal-500/30">
+                        <td colSpan={14} className="px-4 py-3 bg-slate-950/60 shadow-inner">
+                          <InlinePriceListComparison
+                            row={row}
+                            priceList={priceList}
+                            onUpdateRow={onUpdateRow}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
                 })}
               </tbody>
             </table>
@@ -1847,26 +2296,19 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
             <div className="flex justify-between items-center">
               <span className="text-slate-400">Total HNA (Setelah Diskon Item):</span>
               <span className="font-mono font-semibold text-white">
-                Rp {Math.round(totalHna).toLocaleString('id-ID')}
+                Rp {formatMoney(totalHna)}
               </span>
             </div>
 
             <div className="flex justify-between items-center">
               <span className="text-slate-400">Total PPN Masukan:</span>
               <span className="font-mono font-semibold text-indigo-300">
-                Rp {Math.round(totalPpn).toLocaleString('id-ID')}
-              </span>
-            </div>
-
-            <div className="flex justify-between items-center border-t border-white/10 pt-2 font-semibold">
-              <span className="text-white">Subtotal Pembelian:</span>
-              <span className="font-mono text-white">
-                Rp {Math.round(totalPlusPpn).toLocaleString('id-ID')}
+                Rp {formatMoney(totalPpn)}
               </span>
             </div>
 
             {/* Diskon COD / Tunai */}
-            <div className="flex justify-between items-center pt-1">
+            <div className="flex justify-between items-center pt-2 border-t border-white/10">
               <div className="flex items-center gap-2">
                 <span className="text-slate-400">Diskon Pembayaran Tunai (COD):</span>
                 <div className="flex items-center w-20">
@@ -1879,7 +2321,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                 </div>
               </div>
               <span className="font-mono font-semibold text-rose-400">
-                - Rp {Math.round(codDiscountRp).toLocaleString('id-ID')}
+                - Rp {formatMoney(codDiscountRp)}
               </span>
             </div>
 
@@ -1892,7 +2334,7 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
                 <span className="text-xs text-slate-300">Sudah Termasuk PPN &amp; Diskon COD</span>
               </div>
               <span className="text-xl font-black text-white font-mono drop-shadow-md">
-                Rp {Math.round(grandTotalEstimasi).toLocaleString('id-ID')}
+                Rp {formatMoney(grandTotalEstimasi)}
               </span>
             </div>
           </div>
@@ -1913,8 +2355,51 @@ export const PerhitunganView: React.FC<PerhitunganViewProps> = ({
               <span>Simpan Riwayat</span>
             </button>
           </div>
+
+          {/* Tombol Intuitif Kembali ke Atas (Bawah Halaman Perhitungan) */}
+          <div className="pt-4 pb-1 border-t border-white/10 mt-3 flex justify-center no-print">
+            <button
+              type="button"
+              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+              className="w-full sm:w-auto px-6 py-3 bg-white/5 hover:bg-white/15 text-slate-200 hover:text-white border border-white/10 hover:border-indigo-400/50 rounded-2xl text-xs font-bold flex items-center justify-center gap-3 shadow-xl transition-all active:scale-95 cursor-pointer backdrop-blur-md group"
+              title="Kembali ke bagian paling atas lembar perhitungan obat"
+            >
+              <div className="w-8 h-8 rounded-xl bg-indigo-500/20 group-hover:bg-indigo-600 flex items-center justify-center text-indigo-300 group-hover:text-white transition-colors">
+                <ArrowUp className="w-4 h-4 transition-transform group-hover:-translate-y-0.5" />
+              </div>
+              <div className="text-left">
+                <div className="font-bold text-white flex items-center gap-1.5">
+                  <span>Kembali ke Atas</span>
+                  <span className="text-[10px] text-indigo-300 font-normal group-hover:text-white">(&uarr; Scroll to Top)</span>
+                </div>
+                <div className="text-[10px] text-slate-400 font-normal">
+                  Menuju bagian atas tabel &amp; input obat tanpa perlu scroll manual
+                </div>
+              </div>
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Floating Action Button (FAB) Scroll to Top */}
+      <ScrollToTopButton label="Ke Atas" />
+
+      {/* Floating Quick Action Speed Dial (Bottom-Right Corner) */}
+      <QuickActionSpeedDial
+        viewType="perhitungan"
+        onAddRow={() => onAddRow()}
+        onAutoBestPrice={() => onApplyAllBestPrices && onApplyAllBestPrices()}
+        onClearSheet={() => {
+          if (onResetSheet) {
+            onResetSheet();
+          } else {
+            rows.forEach((r) => onRemoveRow(r.id));
+            onAddRow();
+          }
+        }}
+        onSwitchView={onSwitchToUsulan}
+        onCommitHistory={onCommitHistory}
+      />
     </div>
   );
 };

@@ -1,7 +1,56 @@
-export type DrugCategory = 'reguler' | 'prekursor' | 'oot';
+export type DrugCategory = 'reguler' | 'prekursor' | 'oot' | 'retur';
 
-export type MainNavTab = 'transaksi' | 'usulan_obat' | 'pbf' | 'pricelist' | 'master' | 'history' | 'storage';
+export type MainNavTab =
+  | 'transaksi'
+  | 'usulan_obat'
+  | 'defekta'
+  | 'pbf'
+  | 'pricelist'
+  | 'master'
+  | 'history'
+  | 'savings'
+  | 'storage';
+
 export type SubNavTab = 'perhitungan' | 'usulan';
+
+export interface ExpenseCategoryMeta {
+  id: DrugCategory;
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+  desc: string;
+}
+
+export const VALID_EXPENSE_CATEGORIES: ExpenseCategoryMeta[] = [
+  {
+    id: 'reguler',
+    label: 'Reguler',
+    shortLabel: 'REG',
+    badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/30',
+    desc: 'Obat Bebas, Bebas Terbatas & Keras Standar',
+  },
+  {
+    id: 'prekursor',
+    label: 'Prekursor',
+    shortLabel: 'PRE',
+    badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/30',
+    desc: 'Obat Mengandung Prekursor Farmasi (Pseudoefedrin, dll.)',
+  },
+  {
+    id: 'oot',
+    label: 'OOT',
+    shortLabel: 'OOT',
+    badgeClass: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
+    desc: 'Obat-Obat Tertentu Diawasi (Tramadol, Triheksifenidil, dll.)',
+  },
+  {
+    id: 'retur',
+    label: 'Retur',
+    shortLabel: 'RET',
+    badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-500/30',
+    desc: 'Retur Pembelian / Pengembalian Barang ke PBF/Distributor',
+  },
+];
 
 export type DocumentOrientation = 'portrait' | 'landscape';
 
@@ -24,6 +73,8 @@ export interface DrugCalculationRow {
   satuan?: string; // Satuan obat (Box, Botol, Strip, Tube, dll.)
   bentukSediaan?: string; // Bentuk sediaan obat (Tablet, Sirup, Drop, Kapsul, Salep, Injeksi, Suspensi, dll.)
   pbfTerakhir?: string; // PBF riwayat terakhir beli (opsional/manual override)
+  pbfTerakhirOverride?: string | null; // Nilai override manual PBF terakhir beli (set saat user ubah manual)
+  tanggalOverride?: string | null; // Nilai override manual tanggal beli terakhir (set saat user ubah manual)
   isBarangBaru?: boolean; // True jika obat ditandai sebagai barang baru tanpa riwayat (PBF, harga history, tanggal kosong)
   historyHargaOverride?: number | null; // Nilai override harga history (0 atau null jika sengaja dikosongkan)
   includePpn?: boolean; // PPN 11% aktif (true, default) atau Harga Jadi / Non PPN (false)
@@ -100,6 +151,8 @@ export interface PurchaseHistoryItem {
   total: number;
   noSp?: string;
   catatan?: string;
+  satuan?: string;
+  bentukSediaan?: string;
 }
 
 export interface ScannedMedicineData {

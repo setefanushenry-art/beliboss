@@ -27,6 +27,7 @@ import {
 import { DefektaItem, DrugCategory, MasterDrugItem, PharmacyProfile, SupplierItem } from '../../types';
 import { FileSystemManager } from '../../utils/fileSystem';
 import { generateSKU } from '../../utils/db';
+import { getLocalIsoDateString } from '../../utils/bestPriceHelper';
 
 interface DefektaViewProps {
   defektaList: DefektaItem[];
@@ -185,7 +186,7 @@ export const DefektaView: React.FC<DefektaViewProps> = ({
       prioritas: formPrioritas,
       status: Number(formStok) <= 0 ? 'habis' : Number(formStok) <= Number(formMinStok) ? 'menipis' : 'aman',
       catatan: formCatatan.trim(),
-      tglDicatat: editingItem ? editingItem.tglDicatat : new Date().toISOString().split('T')[0],
+      tglDicatat: editingItem ? editingItem.tglDicatat : getLocalIsoDateString(),
     };
 
     if (editingItem) {
@@ -240,7 +241,7 @@ export const DefektaView: React.FC<DefektaViewProps> = ({
           prioritas: currentStok <= 0 ? 'cito' : 'urgent',
           status: currentStok <= 0 ? 'habis' : 'menipis',
           catatan: 'Sinkronisasi Otomatis dari Master Obat',
-          tglDicatat: new Date().toISOString().split('T')[0],
+          tglDicatat: getLocalIsoDateString(),
         });
         addedCount++;
       }
@@ -350,7 +351,7 @@ export const DefektaView: React.FC<DefektaViewProps> = ({
             prioritas: stok <= 0 ? 'cito' : 'urgent',
             status: stok <= 0 ? 'habis' : stok <= minStok ? 'menipis' : 'aman',
             catatan: row['Catatan'] || 'Impor Excel Defekta',
-            tglDicatat: new Date().toISOString().split('T')[0],
+            tglDicatat: getLocalIsoDateString(),
           });
         });
 

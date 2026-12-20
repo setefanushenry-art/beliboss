@@ -25,6 +25,9 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Camera,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { DrugCategory, MasterDrugItem, PriceOfferItem, ScannedMedicineData, SupplierItem } from '../../types';
 import { generateSKU } from '../../utils/db';
@@ -34,10 +37,14 @@ import {
   searchDrugSuggestions,
   DrugSuggestion,
 } from '../../utils/masterPriceSync';
-import { normalizeDrugName } from '../../utils/bestPriceHelper';
-import { MedicineVisionScannerModal } from '../Scanner/MedicineVisionScannerModal';
+import { getLocalIsoDateString, scoreDrugMatch } from '../../utils/bestPriceHelper';
+import { parseFlexiblePrice, formatPriceForInput } from '../../utils/numberParser';
 import { PbfAutocompleteInput } from '../Common/PbfAutocompleteInput';
 import { SatuanAutocompleteInput } from '../Common/SatuanAutocompleteInput';
+
+const MedicineVisionScannerModal = React.lazy(() =>
+  import('../Scanner/MedicineVisionScannerModal').then((m) => ({ default: m.MedicineVisionScannerModal }))
+);
 
 interface MasterViewProps {
   masterList: MasterDrugItem[];
@@ -82,6 +89,35 @@ export const MasterView: React.FC<MasterViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | DrugCategory>('all');
   const [syncStatusFilter, setSyncStatusFilter] = useState<'all' | 'has-offers' | 'cheaper-available' | 'no-offers'>('all');
   
+  // Table Sorting state
+  const [sortField, setSortField] = useState<'nama' | 'pbf' | 'harga' | 'sku' | 'stok' | null>(null);
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
+
+  const handleSort = (field: 'nama' | 'pbf' | 'harga' | 'sku' | 'stok') => {
+    if (sortField === field) {
+      setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDirection(field === 'harga' ? 'asc' : 'asc');
+    }
+  };
+
+  const handleResetSort = () => {
+    setSortField(null);
+    setSortDirection('asc');
+  };
+
+  const renderSortIcon = (field: 'nama' | 'pbf' | 'harga' | 'sku' | 'stok') => {
+    if (sortField !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-500 opacity-60 group-hover/th:opacity-100 transition shrink-0" />;
+    }
+    return sortDirection === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 text-amber-400 font-bold shrink-0 animate-in fade-in duration-150" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 text-amber-400 font-bold shrink-0 animate-in fade-in duration-150" />
+    );
+  };
+  
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<MasterDrugItem | null>(null);
@@ -118,14 +154,23 @@ export const MasterView: React.FC<MasterViewProps> = ({
     [nama, masterList, priceList]
   );
 
-  // Matching Price List offer for current drug name
+  // Matching Price List offer for current drug name + packaging
   const matchingPriceOffer = useMemo(() => {
     if (!nama || nama.trim().length < 2) return undefined;
-    const norm = normalizeDrugName(nama);
-    return priceList.find(
-      (p) => normalizeDrugName(p.nama) === norm || (sku && p.sku === sku)
-    );
-  }, [nama, sku, priceList]);
+    let best: PriceOfferItem | undefined;
+    let bestScore = 0;
+    priceList.forEach((p) => {
+      const s = scoreDrugMatch(
+        { sku, nama, satuan, kemasan },
+        { sku: p.sku, nama: p.nama }
+      );
+      if (s >= 0.82 && s > bestScore) {
+        bestScore = s;
+        best = p;
+      }
+    });
+    return best;
+  }, [nama, sku, satuan, kemasan, priceList]);
 
   const handleSelectSuggestion = (sug: DrugSuggestion) => {
     setNama(sug.nama);
@@ -182,7 +227,7 @@ export const MasterView: React.FC<MasterViewProps> = ({
       pbf: scanned.pbf || '-',
       hna: finalHna,
       historyHarga: finalHna,
-      tanggal: new Date().toISOString().split('T')[0],
+      tanggal: getLocalIsoDateString(),
       stok: scanned.stok || 0,
       minStok: 5,
       satuan: scanned.satuan || 'Box',
@@ -261,6 +306,30 @@ export const MasterView: React.FC<MasterViewProps> = ({
     });
   }, [masterList, search, categoryFilter, syncStatusFilter, masterSyncMap]);
 
+  // One-click sorted list
+  const sortedAndFiltered = useMemo(() => {
+    const list = [...filtered];
+    if (!sortField) return list;
+
+    return list.sort((a, b) => {
+      let comparison = 0;
+      if (sortField === 'nama') {
+        comparison = (a.nama || '').localeCompare(b.nama || '', 'id', { numeric: true, sensitivity: 'base' });
+      } else if (sortField === 'pbf') {
+        const pbfA = (a.pbf || '').trim();
+        const pbfB = (b.pbf || '').trim();
+        comparison = pbfA.localeCompare(pbfB, 'id', { numeric: true, sensitivity: 'base' });
+      } else if (sortField === 'harga') {
+        comparison = (a.hna || 0) - (b.hna || 0);
+      } else if (sortField === 'sku') {
+        comparison = (a.sku || '').localeCompare(b.sku || '', 'id', { numeric: true });
+      } else if (sortField === 'stok') {
+        comparison = (a.stok ?? 0) - (b.stok ?? 0);
+      }
+      return sortDirection === 'asc' ? comparison : -comparison;
+    });
+  }, [filtered, sortField, sortDirection]);
+
   const handleOpenAddModal = () => {
     setEditingItem(null);
     setKategori('reguler');
@@ -285,8 +354,8 @@ export const MasterView: React.FC<MasterViewProps> = ({
     setPabrik(item.pabrik || '');
     setKemasan(item.kemasan || '');
     setPbf(item.pbf || '');
-    setHna(item.hna ? item.hna.toString() : '');
-    setHistoryHarga(item.historyHarga ? item.historyHarga.toString() : '');
+    setHna(item.hna ? formatPriceForInput(item.hna, false) : '');
+    setHistoryHarga(item.historyHarga ? formatPriceForInput(item.historyHarga, false) : '');
     setStok((item.stok ?? 0).toString());
     setMinStok((item.minStok ?? 5).toString());
     setSatuan(item.satuan || 'Box');
@@ -295,8 +364,8 @@ export const MasterView: React.FC<MasterViewProps> = ({
 
   const handleSaveModal = (e: React.FormEvent) => {
     e.preventDefault();
-    const hnaVal = parseFloat(hna.replace(/\./g, '').replace(',', '.')) || 0;
-    const histVal = parseFloat(historyHarga.replace(/\./g, '').replace(',', '.')) || hnaVal;
+    const hnaVal = parseFlexiblePrice(hna);
+    const histVal = parseFlexiblePrice(historyHarga) || hnaVal;
     const stokVal = parseInt(stok) || 0;
     const minStokVal = parseInt(minStok) || 0;
 
@@ -327,7 +396,7 @@ export const MasterView: React.FC<MasterViewProps> = ({
         pbf: pbf.trim() || '-',
         hna: hnaVal,
         historyHarga: histVal,
-        tanggal: new Date().toISOString().split('T')[0],
+        tanggal: getLocalIsoDateString(),
         stok: stokVal,
         minStok: minStokVal,
         satuan: satuan.trim() || 'Box',
@@ -343,12 +412,15 @@ export const MasterView: React.FC<MasterViewProps> = ({
     if (!syncInfo || !syncInfo.bestOffer) return;
 
     const best = syncInfo.bestOffer;
+    const bestHpp = best.hpp && best.hpp > 0
+      ? best.hpp
+      : (best.includePpn !== false ? (best.hna * (1 - (best.diskon || 0) / 100)) * 1.11 : best.hna * (1 - (best.diskon || 0) / 100));
     onUpdateMasterItem({
       ...item,
-      historyHarga: item.hna > 0 ? item.hna : best.hna,
+      historyHarga: item.historyHarga > 0 ? item.historyHarga : (item.hna > 0 ? Math.round(item.hna * 1.11) : Math.round(bestHpp)),
       hna: best.hna,
       pbf: best.pbf,
-      tanggal: best.tglUpdate || new Date().toISOString().split('T')[0],
+      tanggal: item.tanggal || best.tglUpdate || getLocalIsoDateString(),
     });
     onShowToast(
       `HNA Master "${item.nama}" diperbarui ke Rp ${Math.round(best.hna).toLocaleString('id-ID')} (${best.pbf})!`,
@@ -388,7 +460,7 @@ export const MasterView: React.FC<MasterViewProps> = ({
       hpp: hppVal,
       stok: stokVal,
       kontakPbf: newOfferKontak.trim(),
-      tglUpdate: new Date().toISOString().split('T')[0],
+      tglUpdate: getLocalIsoDateString(),
       catatan: `Penawaran dari Master SKU ${selectedMasterForOffers.sku}`,
     };
 
@@ -556,6 +628,22 @@ export const MasterView: React.FC<MasterViewProps> = ({
               Belum Ada PBF
             </button>
           </div>
+
+          {/* Active Sort Indicator */}
+          {sortField && (
+            <div className="flex items-center gap-1.5 bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 px-3 py-1 rounded-2xl text-[11px] font-medium animate-in fade-in duration-200">
+              <span>
+                Urut: <strong className="text-white font-bold">{sortField === 'nama' ? 'Nama Obat' : sortField === 'pbf' ? 'Distributor / PBF' : sortField === 'harga' ? 'Harga HNA' : sortField === 'sku' ? 'Kode SKU' : 'Stok'}</strong> ({sortDirection === 'asc' ? 'A-Z / Naik' : 'Z-A / Turun'})
+              </span>
+              <button
+                onClick={handleResetSort}
+                className="p-0.5 hover:bg-indigo-400/20 rounded-md text-indigo-300 hover:text-white transition cursor-pointer"
+                title="Reset pengurutan"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Action Buttons */}
@@ -614,28 +702,82 @@ export const MasterView: React.FC<MasterViewProps> = ({
             <thead className="bg-slate-950/80 backdrop-blur-xl text-slate-200 font-semibold sticky top-0 z-10 border-b border-white/10">
               <tr>
                 <th className="p-3 text-center w-10">NO</th>
-                <th className="p-3 min-w-[120px]">KODE SKU</th>
-                <th className="p-3 min-w-[200px]">NAMA OBAT</th>
+                <th
+                  onClick={() => handleSort('sku')}
+                  className="p-3 min-w-[120px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                  title="Klik untuk mengurutkan berdasarkan Kode SKU"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span>KODE SKU</span>
+                    {renderSortIcon('sku')}
+                  </div>
+                </th>
+                <th
+                  onClick={() => handleSort('nama')}
+                  className="p-3 min-w-[200px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                  title="Klik untuk mengurutkan berdasarkan Nama Obat (A-Z / Z-A)"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className={sortField === 'nama' ? 'text-amber-300 font-bold' : ''}>NAMA OBAT</span>
+                    {renderSortIcon('nama')}
+                  </div>
+                </th>
                 <th className="p-3 min-w-[95px]">KATEGORI</th>
                 <th className="p-3 min-w-[110px]">PABRIK</th>
                 <th className="p-3 min-w-[85px]">KEMASAN</th>
-                <th className="p-3 min-w-[180px]">PBF &amp; KOMPARASI PENAWARAN</th>
-                <th className="p-3 text-right min-w-[105px]">HNA MASTER</th>
-                <th className="p-3 text-right min-w-[115px]">HPP (+PPN 11%)</th>
-                <th className="p-3 text-center min-w-[70px]">STOK</th>
+                <th
+                  onClick={() => handleSort('pbf')}
+                  className="p-3 min-w-[180px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                  title="Klik untuk mengurutkan berdasarkan Distributor / PBF (A-Z / Z-A)"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className={sortField === 'pbf' ? 'text-amber-300 font-bold' : ''}>PBF &amp; KOMPARASI PENAWARAN</span>
+                    {renderSortIcon('pbf')}
+                  </div>
+                </th>
+                <th
+                  onClick={() => handleSort('harga')}
+                  className="p-3 text-right min-w-[105px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                  title="Klik untuk mengurutkan berdasarkan HNA Master (Termurah / Termahal)"
+                >
+                  <div className="flex items-center justify-end gap-1.5">
+                    <span className={sortField === 'harga' ? 'text-amber-300 font-bold' : ''}>HNA MASTER</span>
+                    {renderSortIcon('harga')}
+                  </div>
+                </th>
+                <th
+                  onClick={() => handleSort('harga')}
+                  className="p-3 text-right min-w-[115px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                  title="Klik untuk mengurutkan berdasarkan HPP + PPN (Termurah / Termahal)"
+                >
+                  <div className="flex items-center justify-end gap-1.5">
+                    <span className={sortField === 'harga' ? 'text-amber-300 font-bold' : ''}>HPP (+PPN 11%)</span>
+                    {renderSortIcon('harga')}
+                  </div>
+                </th>
+                <th
+                  onClick={() => handleSort('stok')}
+                  className="p-3 text-center min-w-[70px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                  title="Klik untuk mengurutkan berdasarkan Stok"
+                >
+                  <div className="flex items-center justify-center gap-1.5">
+                    <span>STOK</span>
+                    {renderSortIcon('stok')}
+                  </div>
+                </th>
                 <th className="p-3 text-center min-w-[95px]">TGL BELI</th>
                 <th className="p-3 text-center min-w-[110px]">AKSI</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {filtered.length === 0 ? (
+              {sortedAndFiltered.length === 0 ? (
                 <tr>
                   <td colSpan={12} className="p-8 text-center text-slate-400 text-xs">
                     Tidak ada obat dalam Master Data yang sesuai filter. Klik "Tambah Master SKU" atau ubah filter pencarian.
                   </td>
                 </tr>
               ) : (
-                filtered.map((item, idx) => {
+                sortedAndFiltered.map((item, idx) => {
                   const hppPpn = Math.round((item.hna || 0) * 1.11);
                   const isLowStock = (item.stok ?? 0) <= (item.minStok ?? 5);
                   const syncInfo = masterSyncMap.get(item.id);
@@ -1244,16 +1386,20 @@ export const MasterView: React.FC<MasterViewProps> = ({
       )}
 
       {/* AI Vision Scanner Modal (Kamera / Berkas) */}
-      <MedicineVisionScannerModal
-        isOpen={isScannerOpen}
-        onClose={() => setIsScannerOpen(false)}
-        targetContext="master"
-        existingMasterList={masterList}
-        existingPriceList={priceList}
-        onApplyScannedData={handleApplyScannedMedicine}
-        onDirectSaveAndSync={handleDirectSaveAndSyncScanned}
-        onShowToast={onShowToast}
-      />
+      {isScannerOpen && (
+        <React.Suspense fallback={null}>
+          <MedicineVisionScannerModal
+            isOpen={isScannerOpen}
+            onClose={() => setIsScannerOpen(false)}
+            targetContext="master"
+            existingMasterList={masterList}
+            existingPriceList={priceList}
+            onApplyScannedData={handleApplyScannedMedicine}
+            onDirectSaveAndSync={handleDirectSaveAndSyncScanned}
+            onShowToast={onShowToast}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 };

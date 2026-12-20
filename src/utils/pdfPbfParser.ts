@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import { MasterDrugItem } from '../types';
+import { getLocalIsoDateString } from './bestPriceHelper';
 
 // Set up PDF worker using cdnjs fallback
 try {
@@ -317,7 +318,7 @@ function detectDocumentMetadata(
   detectedPriceType: PriceTaxMode;
 } {
   let pbf = 'Distributor PBF';
-  let date = new Date().toISOString().split('T')[0];
+  let date = getLocalIsoDateString();
   let contact = '';
 
   // 1. Check known PBF names
@@ -464,7 +465,7 @@ export async function parsePdfPriceOffers(
   } = detectDocumentMetadata(fullText, lines);
 
   const extractedItems: ExtractedPdfOffer[] = [];
-  const today = detectedDate || new Date().toISOString().split('T')[0];
+  const today = detectedDate || getLocalIsoDateString();
 
   // Regex to detect number candidates (supports formatted 81,000, 81.000, Rp 81,000, integers, percentages)
   const candidateNumRegex =

@@ -1,5 +1,5 @@
-// Service Worker for FarmasiPro Offline-First PWA
-const CACHE_NAME = 'farmasipro-cache-v1';
+// Service Worker for Beliboss Offline-First PWA
+const CACHE_NAME = 'beliboss-cache-v1';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

@@ -1,5 +1,4 @@
-import React, { useState, useRef } from 'react';
-import * as XLSX from 'xlsx';
+import React, { useState, useRef, useMemo, useDeferredValue } from 'react';
 import {
   ClipboardList,
   Plus,
@@ -40,6 +39,7 @@ import {
 import {
   findBestPriceForDrug,
   getDrugSuggestionsWithBestPrice,
+  getLocalIsoDateString,
   DrugSuggestionItem,
 } from '../../utils/bestPriceHelper';
 import { PbfAutocompleteInput } from '../Common/PbfAutocompleteInput';
@@ -104,6 +104,10 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
   const [quickPemohon, setQuickPemohon] = useState('');
   const [quickCatatan, setQuickCatatan] = useState('');
 
+  // Inline Full-Row Edit State (1-click edit all cells in a row)
+  const [editingRowId, setEditingRowId] = useState<string | null>(null);
+  const [rowDraft, setRowDraft] = useState<UsulanObatItem | null>(null);
+
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<UsulanObatItem | null>(null);
@@ -111,6 +115,50 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
   const [newOutletName, setNewOutletName] = useState('');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleStartInlineRowEdit = (item: UsulanObatItem) => {
+    if (editingRowId && rowDraft && editingRowId !== item.id) {
+      onUpdateUsulan({
+        ...rowDraft,
+        namaObat: rowDraft.namaObat.trim() || item.namaObat,
+        jumlah: Math.max(1, Number(rowDraft.jumlah) || 1),
+      });
+    }
+    setEditingRowId(item.id);
+    setRowDraft({ ...item });
+  };
+
+  const handleSaveInlineRowEdit = () => {
+    if (!rowDraft) return;
+    const trimmedName = rowDraft.namaObat.trim();
+    if (!trimmedName) {
+      showToast('Nama obat tidak boleh kosong', 'warning');
+      return;
+    }
+    onUpdateUsulan({
+      ...rowDraft,
+      namaObat: trimmedName,
+      jumlah: Math.max(1, Number(rowDraft.jumlah) || 1),
+    });
+    setEditingRowId(null);
+    setRowDraft(null);
+    showToast(`Usulan "${trimmedName}" berhasil diperbarui`, 'success');
+  };
+
+  const handleCancelInlineRowEdit = () => {
+    setEditingRowId(null);
+    setRowDraft(null);
+  };
+
+  const handleInlineEditKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSaveInlineRowEdit();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      handleCancelInlineRowEdit();
+    }
+  };
 
   // Full Modal Form State
   const [formNama, setFormNama] = useState('');
@@ -126,27 +174,53 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
   const [formPbf, setFormPbf] = useState('');
   const [formHna, setFormHna] = useState<number>(0);
 
+  const deferredQuickNama = useDeferredValue(quickNama);
+  const deferredQuickSatuan = useDeferredValue(quickSatuan);
+  const deferredFormNama = useDeferredValue(formNama);
+  const deferredFormSatuan = useDeferredValue(formSatuan);
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+  const deferredRowDraftNama = useDeferredValue(rowDraft?.namaObat || '');
+  const deferredRowDraftSatuan = useDeferredValue(rowDraft?.satuan || '');
+
   // Autocomplete & Autosearch state for Quick Add
   const [quickSearchActive, setQuickSearchActive] = useState(false);
-  const quickSuggestions: DrugSuggestionItem[] =
-    quickNama.trim().length > 1
-      ? getDrugSuggestionsWithBestPrice(quickNama, masterList, priceList)
-      : [];
-  const quickBestMatch =
-    quickNama.trim().length > 1
-      ? findBestPriceForDrug(quickNama, priceList)
-      : null;
+  const quickSuggestions: DrugSuggestionItem[] = useMemo(
+    () =>
+      quickSearchActive && deferredQuickNama.trim().length > 1
+        ? getDrugSuggestionsWithBestPrice(deferredQuickNama, masterList, priceList)
+        : [],
+    [quickSearchActive, deferredQuickNama, masterList, priceList]
+  );
+  const quickBestMatch = useMemo(
+    () =>
+      deferredQuickNama.trim().length > 1
+        ? findBestPriceForDrug(deferredQuickNama, priceList, 0, 0, '', {
+            satuan: deferredQuickSatuan,
+            kemasan: deferredQuickSatuan,
+          })
+        : null,
+    [deferredQuickNama, deferredQuickSatuan, priceList]
+  );
 
   // Autocomplete & Autosearch state for Full Modal
   const [modalSearchActive, setModalSearchActive] = useState(false);
-  const modalSuggestions: DrugSuggestionItem[] =
-    formNama.trim().length > 1
-      ? getDrugSuggestionsWithBestPrice(formNama, masterList, priceList)
-      : [];
-  const modalBestMatch =
-    formNama.trim().length > 1
-      ? findBestPriceForDrug(formNama, priceList)
-      : null;
+  const modalSuggestions: DrugSuggestionItem[] = useMemo(
+    () =>
+      modalSearchActive && deferredFormNama.trim().length > 1
+        ? getDrugSuggestionsWithBestPrice(deferredFormNama, masterList, priceList)
+        : [],
+    [modalSearchActive, deferredFormNama, masterList, priceList]
+  );
+  const modalBestMatch = useMemo(
+    () =>
+      deferredFormNama.trim().length > 1
+        ? findBestPriceForDrug(deferredFormNama, priceList, 0, 0, '', {
+            satuan: deferredFormSatuan,
+            kemasan: deferredFormSatuan,
+          })
+        : null,
+    [deferredFormNama, deferredFormSatuan, priceList]
+  );
 
   const handleSelectQuickSuggestion = (item: DrugSuggestionItem, offerIdx = 0) => {
     const offer = item.offers[offerIdx];
@@ -168,9 +242,15 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
   const handleQuickNamaBlur = () => {
     setTimeout(() => {
       setQuickSearchActive(false);
-      if (quickBestMatch && quickBestMatch.hasMatch && !quickCatatan.trim()) {
-        const syncNote = `PBF Termurah: ${quickBestMatch.bestPbfName} (HNA Rp ${Math.round(quickBestMatch.bestHna).toLocaleString('id-ID')}${quickBestMatch.bestDiskon > 0 ? ` Disc ${quickBestMatch.bestDiskon}%` : ''})`;
-        setQuickCatatan(syncNote);
+      if (quickNama.trim().length > 1 && !quickCatatan.trim()) {
+        const match = findBestPriceForDrug(quickNama, priceList, 0, 0, '', {
+          satuan: quickSatuan,
+          kemasan: quickSatuan,
+        });
+        if (match && match.hasMatch) {
+          const syncNote = `PBF Termurah: ${match.bestPbfName} (HNA Rp ${Math.round(match.bestHna).toLocaleString('id-ID')}${match.bestDiskon > 0 ? ` Disc ${match.bestDiskon}%` : ''})`;
+          setQuickCatatan(syncNote);
+        }
       }
     }, 250);
   };
@@ -201,82 +281,130 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
   const handleModalNamaBlur = () => {
     setTimeout(() => {
       setModalSearchActive(false);
-      if (modalBestMatch && modalBestMatch.hasMatch) {
-        if (!formPbf) setFormPbf(modalBestMatch.bestPbfName);
-        if (!formHna || formHna === 0) setFormHna(modalBestMatch.bestHna);
-        if (!formCatatan.trim()) {
-          setFormCatatan(
-            `PBF Termurah: ${modalBestMatch.bestPbfName} (HNA Rp ${Math.round(modalBestMatch.bestHna).toLocaleString('id-ID')}${modalBestMatch.bestDiskon > 0 ? ` Disc ${modalBestMatch.bestDiskon}%` : ''})`
-          );
+      if (formNama.trim().length > 1) {
+        const match = findBestPriceForDrug(formNama, priceList, 0, 0, '', {
+          satuan: formSatuan,
+          kemasan: formSatuan,
+        });
+        if (match && match.hasMatch) {
+          if (!formPbf) setFormPbf(match.bestPbfName);
+          if (!formHna || formHna === 0) setFormHna(match.bestHna);
+          if (!formCatatan.trim()) {
+            setFormCatatan(
+              `PBF Termurah: ${match.bestPbfName} (HNA Rp ${Math.round(match.bestHna).toLocaleString('id-ID')}${match.bestDiskon > 0 ? ` Disc ${match.bestDiskon}%` : ''})`
+            );
+          }
         }
       }
     }, 250);
   };
 
   // List of all outlets (outletsList is the primary managed list)
-  const allOutlets = (outletsList && outletsList.length > 0)
-    ? outletsList
-    : Array.from(
-        new Set([
-          ...pharmacyProfiles.map((p) => p.namaApotek),
-          ...usulanList.map((u) => u.apotekPeminta).filter(Boolean),
-        ])
-      ).filter(Boolean);
+  const allOutlets = useMemo(
+    () =>
+      outletsList && outletsList.length > 0
+        ? outletsList
+        : Array.from(
+            new Set([
+              ...pharmacyProfiles.map((p) => p.namaApotek),
+              ...usulanList.map((u) => u.apotekPeminta).filter(Boolean),
+            ])
+          ).filter(Boolean),
+    [outletsList, pharmacyProfiles, usulanList]
+  );
 
-  // Calculate counts per outlet
-  const outletCounts = allOutlets.reduce<Record<string, { total: number; cito: number; urgent: number }>>((acc, outlet) => {
-    const items = usulanList.filter((u) => u.apotekPeminta === outlet);
-    acc[outlet] = {
-      total: items.length,
-      cito: items.filter((i) => i.prioritas === 'cito').length,
-      urgent: items.filter((i) => i.prioritas === 'urgent').length,
-    };
-    return acc;
-  }, {});
+  // Calculate counts & summary metrics in a single pass
+  const {
+    outletCounts,
+    totalUsulan,
+    citoCount,
+    urgentCount,
+    menungguCount,
+    disetujuiCount,
+  } = useMemo(() => {
+    const counts: Record<string, { total: number; cito: number; urgent: number }> = {};
+    allOutlets.forEach((outlet) => {
+      counts[outlet] = { total: 0, cito: 0, urgent: 0 };
+    });
 
-  // Summary Metrics
-  const totalUsulan = usulanList.length;
-  const citoCount = usulanList.filter((u) => u.prioritas === 'cito').length;
-  const urgentCount = usulanList.filter((u) => u.prioritas === 'urgent').length;
-  const menungguCount = usulanList.filter((u) => u.status === 'menunggu').length;
-  const disetujuiCount = usulanList.filter((u) => u.status === 'disetujui').length;
+    let cito = 0;
+    let urgent = 0;
+    let menunggu = 0;
+    let disetujui = 0;
 
-  // Filtered List
-  const filteredList = usulanList.filter((item) => {
-    // Outlet Filter
-    if (selectedOutlet !== 'all' && item.apotekPeminta !== selectedOutlet) {
-      return false;
-    }
+    for (let i = 0; i < usulanList.length; i++) {
+      const u = usulanList[i];
+      if (u.prioritas === 'cito') cito++;
+      else if (u.prioritas === 'urgent') urgent++;
+      if (u.status === 'menunggu') menunggu++;
+      else if (u.status === 'disetujui') disetujui++;
 
-    // Status Filter
-    if (filterStatus !== 'all' && item.status !== filterStatus) {
-      return false;
-    }
-
-    // Priority Filter
-    if (filterPriority !== 'all' && item.prioritas !== filterPriority) {
-      return false;
-    }
-
-    // Category Filter
-    if (filterCategory !== 'all' && item.kategori !== filterCategory) {
-      return false;
-    }
-
-    // Search Query
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      const matchNama = (item.namaObat || '').toLowerCase().includes(q);
-      const matchOutlet = (item.apotekPeminta || '').toLowerCase().includes(q);
-      const matchPemohon = (item.pemohon || '').toLowerCase().includes(q);
-      const matchCatatan = (item.catatan || '').toLowerCase().includes(q);
-      if (!matchNama && !matchOutlet && !matchPemohon && !matchCatatan) {
-        return false;
+      if (u.apotekPeminta) {
+        if (!counts[u.apotekPeminta]) {
+          counts[u.apotekPeminta] = { total: 0, cito: 0, urgent: 0 };
+        }
+        counts[u.apotekPeminta].total++;
+        if (u.prioritas === 'cito') counts[u.apotekPeminta].cito++;
+        else if (u.prioritas === 'urgent') counts[u.apotekPeminta].urgent++;
       }
     }
 
-    return true;
-  });
+    return {
+      outletCounts: counts,
+      totalUsulan: usulanList.length,
+      citoCount: cito,
+      urgentCount: urgent,
+      menungguCount: menunggu,
+      disetujuiCount: disetujui,
+    };
+  }, [allOutlets, usulanList]);
+
+  // Precompute best price matches per usulan item so scrolling/filtering/toggling checkboxes is O(1)
+  const bestMatchByRowId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof findBestPriceForDrug>>();
+    for (let i = 0; i < usulanList.length; i++) {
+      const item = usulanList[i];
+      if (!item.namaObat || !item.namaObat.trim()) continue;
+      map.set(
+        item.id,
+        findBestPriceForDrug(item.namaObat, priceList, 0, 0, item.pbf || '', {
+          satuan: item.satuan,
+          kemasan: item.satuan,
+        })
+      );
+    }
+    return map;
+  }, [usulanList, priceList]);
+
+  const editingRowBestMatch = useMemo(() => {
+    if (!editingRowId || !rowDraft || deferredRowDraftNama.trim().length < 2) return null;
+    return findBestPriceForDrug(deferredRowDraftNama, priceList, 0, 0, rowDraft.pbf || '', {
+      satuan: deferredRowDraftSatuan,
+      kemasan: deferredRowDraftSatuan,
+    });
+  }, [editingRowId, rowDraft?.pbf, deferredRowDraftNama, deferredRowDraftSatuan, priceList]);
+
+  // Filtered List
+  const filteredList = useMemo(() => {
+    const q = deferredSearchQuery.trim().toLowerCase();
+    return usulanList.filter((item) => {
+      if (selectedOutlet !== 'all' && item.apotekPeminta !== selectedOutlet) return false;
+      if (filterStatus !== 'all' && item.status !== filterStatus) return false;
+      if (filterPriority !== 'all' && item.prioritas !== filterPriority) return false;
+      if (filterCategory !== 'all' && item.kategori !== filterCategory) return false;
+
+      if (q) {
+        const matchNama = (item.namaObat || '').toLowerCase().includes(q);
+        const matchOutlet = (item.apotekPeminta || '').toLowerCase().includes(q);
+        const matchPemohon = (item.pemohon || '').toLowerCase().includes(q);
+        const matchCatatan = (item.catatan || '').toLowerCase().includes(q);
+        if (!matchNama && !matchOutlet && !matchPemohon && !matchCatatan) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [usulanList, selectedOutlet, filterStatus, filterPriority, filterCategory, deferredSearchQuery]);
 
   // Handle Quick Add Submit
   const handleQuickAdd = (e: React.FormEvent) => {
@@ -307,7 +435,7 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
       catatan: finalCatatan,
       pbf: syncPbf,
       perkiraanHna: syncHna,
-      tanggal: new Date().toISOString().split('T')[0],
+      tanggal: getLocalIsoDateString(),
     };
 
     onAddUsulan(newItem);
@@ -377,7 +505,7 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
       pabrik: formPabrik.trim(),
       pbf: formPbf.trim(),
       perkiraanHna: Number(formHna) || 0,
-      tanggal: editingItem?.tanggal || new Date().toISOString().split('T')[0],
+      tanggal: editingItem?.tanggal || getLocalIsoDateString(),
     };
 
     if (editingItem) {
@@ -458,7 +586,7 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
     const duplicated: UsulanObatItem = {
       ...item,
       id: `usul_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
-      tanggal: new Date().toISOString().split('T')[0],
+      tanggal: getLocalIsoDateString(),
       status: 'menunggu',
     };
     onAddUsulan(duplicated);
@@ -527,8 +655,9 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
     showToast(`${selectedIds.length} item berhasil ditandai ${status.toUpperCase()}`, 'success');
   };
 
-  // Export to Excel
-  const handleExportExcel = () => {
+  // Export to Excel (lazy-loads xlsx only on demand)
+  const handleExportExcel = async () => {
+    const XLSX = await import('xlsx');
     const dataToExport = filteredList.map((item, idx) => ({
       'No': idx + 1,
       'Nama Obat': item.namaObat,
@@ -550,7 +679,7 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
     const sheetTitle = selectedOutlet !== 'all' ? selectedOutlet.substring(0, 30) : 'Semua Outlet';
     XLSX.utils.book_append_sheet(wb, ws, sheetTitle);
 
-    const dateStr = new Date().toISOString().split('T')[0];
+    const dateStr = getLocalIsoDateString();
     const filename = `Daftar_Usulan_Obat_${selectedOutlet !== 'all' ? selectedOutlet.replace(/\s+/g, '_') : 'Semua_Outlet'}_${dateStr}.xlsx`;
     XLSX.writeFile(wb, filename);
     showToast(`File Excel ${filename} berhasil diunduh`, 'success');
@@ -1098,6 +1227,9 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
                   {selectedOutlet === 'all'
                     ? 'Menampilkan seluruh usulan dari semua outlet apotek'
                     : `Daftar khusus permintaan obat dari outlet ${selectedOutlet}`}
+                  <span className="hidden sm:inline text-indigo-300/80 ml-2">
+                    &bull; Klik bagian mana saja pada baris untuk edit semua kolom sekaligus
+                  </span>
                 </p>
               </div>
 
@@ -1197,23 +1329,38 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredList.map((item, idx) => {
+                    filteredList.map((item) => {
                       const isSelected = selectedIds.includes(item.id);
-                      const itemBestMatch = findBestPriceForDrug(item.namaObat, priceList);
-                      const displayPbf = item.pbf || (itemBestMatch?.hasMatch ? itemBestMatch.bestPbfName : '');
-                      const displayHna = (item.perkiraanHna && item.perkiraanHna > 0)
-                        ? item.perkiraanHna
+                      const isRowEditing = editingRowId === item.id && rowDraft !== null;
+                      const activeRow = isRowEditing ? rowDraft : item;
+                      const itemBestMatch = isRowEditing
+                        ? editingRowBestMatch
+                        : bestMatchByRowId.get(item.id);
+                      const displayPbf = activeRow.pbf || (itemBestMatch?.hasMatch ? itemBestMatch.bestPbfName : '');
+                      const displayHna = (activeRow.perkiraanHna && activeRow.perkiraanHna > 0)
+                        ? activeRow.perkiraanHna
                         : (itemBestMatch?.hasMatch ? itemBestMatch.bestHna : 0);
                       const displayDiskon = itemBestMatch?.hasMatch ? itemBestMatch.bestDiskon : 0;
+
                       return (
                         <tr
                           key={item.id}
-                          className={`hover:bg-white/5 transition-colors ${
-                            isSelected ? 'bg-indigo-950/40' : ''
+                          onClick={() => {
+                            if (!isRowEditing) {
+                              handleStartInlineRowEdit(item);
+                            }
+                          }}
+                          title={!isRowEditing ? 'Klik di mana saja pada baris ini untuk edit seluruh kolom sekaligus' : undefined}
+                          className={`transition-colors ${
+                            isRowEditing
+                              ? 'bg-indigo-950/65 ring-1 ring-inset ring-indigo-400/50'
+                              : isSelected
+                              ? 'bg-indigo-950/40 hover:bg-indigo-950/55 cursor-pointer'
+                              : 'hover:bg-white/5 cursor-pointer'
                           }`}
                         >
                           {/* Checkbox */}
-                          <td className="p-3 text-center">
+                          <td className="p-3 text-center" onClick={(e) => e.stopPropagation()}>
                             <input
                               type="checkbox"
                               checked={isSelected}
@@ -1222,46 +1369,160 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
                             />
                           </td>
 
-                          {/* Nama Obat & Kategori */}
-                          <td className="p-3">
-                            <div className="space-y-1">
-                              <span className="font-bold text-white text-xs block">
-                                {item.namaObat}
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                {getCategoryBadge(item.kategori)}
-                                {item.pabrik && (
-                                  <span className="text-[10px] text-slate-400 truncate max-w-[120px]">
-                                    {item.pabrik}
-                                  </span>
-                                )}
+                          {/* Nama Obat, Kategori & Pabrik */}
+                          <td className="p-3 align-top">
+                            {isRowEditing ? (
+                              <div className="space-y-1.5 min-w-[180px]" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="text"
+                                  value={rowDraft.namaObat}
+                                  onChange={(e) => setRowDraft({ ...rowDraft, namaObat: e.target.value })}
+                                  onKeyDown={handleInlineEditKeyDown}
+                                  placeholder="Nama obat & sediaan..."
+                                  autoFocus
+                                  className="w-full bg-slate-950 border border-indigo-400/60 focus:border-indigo-300 rounded-lg px-2 py-1 text-xs font-bold text-white outline-none"
+                                />
+                                <div className="flex items-center gap-1">
+                                  <select
+                                    value={rowDraft.kategori}
+                                    onChange={(e) => setRowDraft({ ...rowDraft, kategori: e.target.value as DrugCategory })}
+                                    className="bg-slate-950 border border-white/15 rounded-lg px-1.5 py-0.5 text-[10px] text-slate-200 outline-none cursor-pointer"
+                                  >
+                                    <option value="reguler">Reguler</option>
+                                    <option value="prekursor">Prekursor</option>
+                                    <option value="oot">OOT</option>
+                                  </select>
+                                  <input
+                                    type="text"
+                                    value={rowDraft.pabrik || ''}
+                                    onChange={(e) => setRowDraft({ ...rowDraft, pabrik: e.target.value })}
+                                    onKeyDown={handleInlineEditKeyDown}
+                                    placeholder="Pabrik..."
+                                    className="flex-1 min-w-0 bg-slate-950 border border-white/15 focus:border-indigo-400 rounded-lg px-2 py-0.5 text-[10px] text-slate-200 outline-none"
+                                  />
+                                </div>
                               </div>
-                            </div>
+                            ) : (
+                              <div className="space-y-1">
+                                <span className="font-bold text-white text-xs block">
+                                  {item.namaObat}
+                                </span>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {getCategoryBadge(item.kategori)}
+                                  {item.pabrik && (
+                                    <span className="text-[10px] text-slate-400 truncate max-w-[120px]">
+                                      {item.pabrik}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
                           </td>
 
                           {/* Outlet Peminta */}
-                          <td className="p-3">
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 font-semibold text-xs">
-                              <Store className="w-3 h-3 text-indigo-400 shrink-0" />
-                              <span className="truncate max-w-[140px]">{item.apotekPeminta}</span>
-                            </span>
+                          <td className="p-3 align-top">
+                            {isRowEditing ? (
+                              <select
+                                value={rowDraft.apotekPeminta}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => setRowDraft({ ...rowDraft, apotekPeminta: e.target.value })}
+                                className="w-full min-w-[130px] bg-slate-950 border border-indigo-400/50 rounded-lg px-2 py-1 text-xs text-indigo-100 outline-none cursor-pointer"
+                              >
+                                {Array.from(new Set([...allOutlets, rowDraft.apotekPeminta].filter(Boolean))).map((outlet) => (
+                                  <option key={outlet} value={outlet} className="bg-slate-900 text-white">
+                                    {outlet}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 font-semibold text-xs">
+                                <Store className="w-3 h-3 text-indigo-400 shrink-0" />
+                                <span className="truncate max-w-[140px]">{item.apotekPeminta}</span>
+                              </span>
+                            )}
                           </td>
 
                           {/* Jumlah & Satuan */}
-                          <td className="p-3 text-center">
-                            <div className="inline-block bg-white/5 px-2.5 py-1 rounded-xl border border-white/10 font-bold text-white text-xs">
-                              {item.jumlah} <span className="font-normal text-slate-400 text-[11px]">{item.satuan}</span>
-                            </div>
+                          <td className="p-3 text-center align-top">
+                            {isRowEditing ? (
+                              <div className="flex items-center justify-center gap-1 min-w-[120px]" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={rowDraft.jumlah || ''}
+                                  onChange={(e) => setRowDraft({ ...rowDraft, jumlah: Math.max(1, parseInt(e.target.value) || 1) })}
+                                  onKeyDown={handleInlineEditKeyDown}
+                                  className="w-14 bg-slate-950 border border-indigo-400/60 rounded-lg px-1.5 py-1 text-center text-xs font-bold text-white outline-none"
+                                />
+                                <input
+                                  type="text"
+                                  list="usulan-satuan-options"
+                                  value={rowDraft.satuan}
+                                  onChange={(e) => setRowDraft({ ...rowDraft, satuan: e.target.value })}
+                                  onKeyDown={handleInlineEditKeyDown}
+                                  placeholder="Box"
+                                  className="w-16 bg-slate-950 border border-white/15 focus:border-indigo-400 rounded-lg px-1.5 py-1 text-xs text-slate-200 outline-none"
+                                />
+                              </div>
+                            ) : (
+                              <div className="inline-block bg-white/5 px-2.5 py-1 rounded-xl border border-white/10 font-bold text-white text-xs">
+                                {item.jumlah} <span className="font-normal text-slate-400 text-[11px]">{item.satuan}</span>
+                              </div>
+                            )}
                           </td>
 
                           {/* Prioritas */}
-                          <td className="p-3 text-center">
-                            {getPriorityBadge(item.prioritas)}
+                          <td className="p-3 text-center align-top">
+                            {isRowEditing ? (
+                              <select
+                                value={rowDraft.prioritas}
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => setRowDraft({ ...rowDraft, prioritas: e.target.value as any })}
+                                className="bg-slate-950 border border-white/15 focus:border-indigo-400 rounded-lg px-2 py-1 text-[11px] text-white outline-none cursor-pointer"
+                              >
+                                <option value="rutin">🟢 Rutin</option>
+                                <option value="urgent">🟠 Urgent</option>
+                                <option value="cito">🔴 CITO</option>
+                              </select>
+                            ) : (
+                              getPriorityBadge(item.prioritas)
+                            )}
                           </td>
 
                           {/* Saran PBF Termurah (Pricelist) */}
-                          <td className="p-3">
-                            {displayPbf ? (
+                          <td className="p-3 align-top">
+                            {isRowEditing ? (
+                              <div className="space-y-1.5 min-w-[165px]" onClick={(e) => e.stopPropagation()}>
+                                <PbfAutocompleteInput
+                                  value={rowDraft.pbf || ''}
+                                  onChange={(val) => setRowDraft({ ...rowDraft, pbf: val })}
+                                  onSelectOffer={(offer) => {
+                                    setRowDraft({
+                                      ...rowDraft,
+                                      pbf: offer.pbf,
+                                      perkiraanHna: offer.hna || rowDraft.perkiraanHna || 0,
+                                    });
+                                  }}
+                                  suppliers={suppliers || []}
+                                  priceList={priceList || []}
+                                  drugName={rowDraft.namaObat}
+                                  placeholder="PBF Termurah..."
+                                  compact={true}
+                                />
+                                <div className="flex items-center gap-1">
+                                  <span className="text-[10px] text-slate-400 font-mono">HNA</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={rowDraft.perkiraanHna || ''}
+                                    onChange={(e) => setRowDraft({ ...rowDraft, perkiraanHna: parseFloat(e.target.value) || 0 })}
+                                    onKeyDown={handleInlineEditKeyDown}
+                                    placeholder="0"
+                                    className="w-full bg-slate-950 border border-white/15 focus:border-indigo-400 rounded-lg px-2 py-0.5 text-[11px] font-mono text-emerald-300 outline-none"
+                                  />
+                                </div>
+                              </div>
+                            ) : displayPbf ? (
                               <div className="space-y-1">
                                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold text-[11px]">
                                   <Sparkles className="w-3 h-3 text-emerald-400 shrink-0" />
@@ -1281,79 +1542,147 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
                             )}
                           </td>
 
-                          {/* Keterangan / Catatan SP */}
-                          <td className="p-3">
-                            <div className="space-y-1 max-w-[220px]">
-                              <p className="text-xs text-slate-200 font-medium break-words">
-                                {item.catatan || '-'}
-                              </p>
-                              <div className="flex items-center gap-2 text-[10px] text-slate-400 flex-wrap">
-                                {item.pemohon && (
-                                  <span className="truncate">👤 {item.pemohon}</span>
-                                )}
-                                <span className="text-slate-500 flex items-center gap-0.5">
-                                  <Calendar className="w-2.5 h-2.5" />
-                                  {item.tanggal}
-                                </span>
+                          {/* Keterangan / Catatan SP & Pemohon / Tanggal */}
+                          <td className="p-3 align-top">
+                            {isRowEditing ? (
+                              <div className="space-y-1.5 min-w-[185px]" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="text"
+                                  value={rowDraft.catatan || ''}
+                                  onChange={(e) => setRowDraft({ ...rowDraft, catatan: e.target.value })}
+                                  onKeyDown={handleInlineEditKeyDown}
+                                  placeholder="Catatan / keterangan SP..."
+                                  className="w-full bg-slate-950 border border-white/15 focus:border-indigo-400 rounded-lg px-2 py-1 text-xs text-white outline-none"
+                                />
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="text"
+                                    value={rowDraft.pemohon || ''}
+                                    onChange={(e) => setRowDraft({ ...rowDraft, pemohon: e.target.value })}
+                                    onKeyDown={handleInlineEditKeyDown}
+                                    placeholder="Pemohon"
+                                    className="w-1/2 bg-slate-950 border border-white/15 focus:border-indigo-400 rounded-lg px-1.5 py-0.5 text-[10px] text-slate-200 outline-none"
+                                  />
+                                  <input
+                                    type="date"
+                                    value={rowDraft.tanggal || ''}
+                                    onChange={(e) => setRowDraft({ ...rowDraft, tanggal: e.target.value })}
+                                    className="w-1/2 bg-slate-950 border border-white/15 focus:border-indigo-400 rounded-lg px-1 py-0.5 text-[10px] font-mono text-slate-300 outline-none"
+                                  />
+                                </div>
                               </div>
-                            </div>
+                            ) : (
+                              <div className="space-y-1 max-w-[220px]">
+                                <p className="text-xs text-slate-200 font-medium break-words">
+                                  {item.catatan || '-'}
+                                </p>
+                                <div className="flex items-center gap-2 text-[10px] text-slate-400 flex-wrap">
+                                  {item.pemohon && (
+                                    <span className="truncate">👤 {item.pemohon}</span>
+                                  )}
+                                  <span className="text-slate-500 flex items-center gap-0.5">
+                                    <Calendar className="w-2.5 h-2.5" />
+                                    {item.tanggal}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
                           </td>
 
                           {/* Status Dropdown */}
-                          <td className="p-3 text-center">
-                            <select
-                              value={item.status}
-                              onChange={(e) => handleStatusChange(item, e.target.value as any)}
-                              className="bg-slate-950/80 border border-white/15 rounded-xl px-2 py-1 text-[11px] text-slate-200 outline-none cursor-pointer"
-                            >
-                              <option value="menunggu">⏳ Menunggu</option>
-                              <option value="disetujui">✅ Disetujui</option>
-                              <option value="dipesan">📦 Dipesan di SP</option>
-                              <option value="selesai">🎉 Selesai</option>
-                            </select>
+                          <td className="p-3 text-center align-top" onClick={(e) => e.stopPropagation()}>
+                            {isRowEditing ? (
+                              <select
+                                value={rowDraft.status}
+                                onChange={(e) => setRowDraft({ ...rowDraft, status: e.target.value as any })}
+                                className="bg-slate-950 border border-indigo-400/50 rounded-xl px-2 py-1 text-[11px] text-white outline-none cursor-pointer"
+                              >
+                                <option value="menunggu">⏳ Menunggu</option>
+                                <option value="disetujui">✅ Disetujui</option>
+                                <option value="dipesan">📦 Dipesan di SP</option>
+                                <option value="selesai">🎉 Selesai</option>
+                              </select>
+                            ) : (
+                              <select
+                                value={item.status}
+                                onChange={(e) => handleStatusChange(item, e.target.value as any)}
+                                className="bg-slate-950/80 border border-white/15 rounded-xl px-2 py-1 text-[11px] text-slate-200 outline-none cursor-pointer"
+                              >
+                                <option value="menunggu">⏳ Menunggu</option>
+                                <option value="disetujui">✅ Disetujui</option>
+                                <option value="dipesan">📦 Dipesan di SP</option>
+                                <option value="selesai">🎉 Selesai</option>
+                              </select>
+                            )}
                           </td>
 
                           {/* Actions */}
-                          <td className="p-3 text-right">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                onClick={() => handleTransferToSP([item])}
-                                className="p-1.5 bg-teal-600/20 hover:bg-teal-600/40 text-teal-300 rounded-lg transition cursor-pointer"
-                                title="Transfer ke Transaksi SP"
-                              >
-                                <Send className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleDuplicate(item)}
-                                className="p-1.5 bg-white/5 hover:bg-white/15 text-slate-300 rounded-lg transition cursor-pointer"
-                                title="Duplikasi Usulan"
-                              >
-                                <Copy className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleOpenEditModal(item)}
-                                className="p-1.5 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 rounded-lg transition cursor-pointer"
-                                title="Edit Usulan"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => {
-                                  openConfirmDialog(
-                                    'Hapus Usulan Obat',
-                                    `Hapus usulan obat "${item.namaObat}" dari daftar?`,
-                                    () => {
-                                      onDeleteUsulan(item.id);
-                                      showToast(`Usulan "${item.namaObat}" dihapus`, 'success');
-                                    }
-                                  );
-                                }}
-                                className="p-1.5 bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 rounded-lg transition cursor-pointer"
-                                title="Hapus Usulan"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                          <td className="p-3 text-right align-top" onClick={(e) => e.stopPropagation()}>
+                            {isRowEditing ? (
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={handleSaveInlineRowEdit}
+                                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer shadow-sm"
+                                  title="Simpan Perubahan Baris (Enter)"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Simpan</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleCancelInlineRowEdit}
+                                  className="p-1.5 bg-white/10 hover:bg-white/20 text-slate-300 rounded-lg transition cursor-pointer"
+                                  title="Batal Edit (Esc)"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleTransferToSP([item])}
+                                  className="p-1.5 bg-teal-600/20 hover:bg-teal-600/40 text-teal-300 rounded-lg transition cursor-pointer"
+                                  title="Transfer ke Transaksi SP"
+                                >
+                                  <Send className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDuplicate(item)}
+                                  className="p-1.5 bg-white/5 hover:bg-white/15 text-slate-300 rounded-lg transition cursor-pointer"
+                                  title="Duplikasi Usulan"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartInlineRowEdit(item)}
+                                  className="p-1.5 bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-300 rounded-lg transition cursor-pointer"
+                                  title="Edit Seluruh Baris"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    openConfirmDialog(
+                                      'Hapus Usulan Obat',
+                                      `Hapus usulan obat "${item.namaObat}" dari daftar?`,
+                                      () => {
+                                        onDeleteUsulan(item.id);
+                                        showToast(`Usulan "${item.namaObat}" dihapus`, 'success');
+                                      }
+                                    );
+                                  }}
+                                  className="p-1.5 bg-rose-600/20 hover:bg-rose-600/40 text-rose-300 rounded-lg transition cursor-pointer"
+                                  title="Hapus Usulan"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1362,6 +1691,19 @@ export const UsulanObatView: React.FC<UsulanObatViewProps> = ({
                 </tbody>
               </table>
             </div>
+            <datalist id="usulan-satuan-options">
+              <option value="Box" />
+              <option value="Strip" />
+              <option value="Botol" />
+              <option value="Tube" />
+              <option value="Tablet" />
+              <option value="Kapsul" />
+              <option value="Pcs" />
+              <option value="Vial" />
+              <option value="Ampul" />
+              <option value="Sachet" />
+              <option value="Fls" />
+            </datalist>
           </div>
         </div>
       </div>

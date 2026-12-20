@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Beliboss Apotek — Sistem Pengadaan &amp; e-SP (Apps Script)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #ffffff !important; color: #0f172a !important; }
+      .print-sheet { box-shadow: none !important; border: none !important; padding: 0 !important; margin: 0 !important; width: 100% !important; max-width: none !important; }
+    }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans antialiased">
+
+  <!-- TOP NAVBAR -->
+  <header class="no-print sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-white/10">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center font-black text-white shadow-lg shadow-indigo-600/30">B</div>
+        <div>
+          <h1 class="text-sm font-bold text-white leading-tight" id="hdr-apotek-name">Beliboss Apotek</h1>
+          <p class="text-[11px] text-slate-400">Google Apps Script &bull; Tanggal Lokal: <span id="hdr-today" class="text-emerald-400 font-mono">-</span></p>
+        </div>
+      </div>
+
+      <nav class="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+        <button onclick="switchMainTab('perhitungan')" data-tab="perhitungan" class="nav-btn px-3 py-1.5 rounded-xl bg-indigo-600 text-white">Perhitungan</button>
+        <button onclick="switchMainTab('usulan')" data-tab="usulan" class="nav-btn px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 hover:bg-white/10">Usulan &amp; Cetak</button>
+        <button onclick="switchMainTab('master')" data-tab="master" class="nav-btn px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 hover:bg-white/10">Master SKU</button>
+        <button onclick="switchMainTab('pricelist')" data-tab="pricelist" class="nav-btn px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 hover:bg-white/10">Pricelist PBF</button>
+        <button onclick="switchMainTab('history')" data-tab="history" class="nav-btn px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 hover:bg-white/10">Riwayat</button>
+        <button onclick="switchMainTab('defekta')" data-tab="defekta" class="nav-btn px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 hover:bg-white/10">Defekta</button>
+        <button onclick="switchMainTab('suppliers')" data-tab="suppliers" class="nav-btn px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 hover:bg-white/10">Data PBF</button>
+        <button onclick="switchMainTab('settings')" data-tab="settings" class="nav-btn px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 hover:bg-white/10">Profil Apotek</button>
+        <button onclick="reloadFromSheet()" class="px-3 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/30">Muat Ulang Sheet</button>
+      </nav>
+    </div>
+  </header>
+
+  <!-- TOAST -->
+  <div id="toast" class="no-print hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl text-xs font-bold shadow-2xl border"></div>
+
+  <!-- MAIN CONTENT -->
+  <main class="max-w-7xl mx-auto p-4 space-y-4">
+
+    <!-- LOADING BANNER -->
+    <div id="loading-banner" class="no-print bg-indigo-950/60 border border-indigo-500/30 rounded-2xl p-4 text-xs text-indigo-200 flex items-center justify-between">
+      <span>Memuat database Google Sheets (Master, Pricelist, Riwayat Pembelian &lt; hari ini)...</span>
+      <span class="font-mono animate-pulse">SYNCING</span>
+    </div>
+
+    <!-- TAB 1: PERHITUNGAN -->
+    <section id="view-perhitungan" class="space-y-4 hidden">
+      <div class="bg-slate-900 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs text-slate-400 font-semibold mr-1">Kategori SP:</span>
+          <button onclick="switchCategory('reguler')" data-cat="reguler" class="cat-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 text-white">Reguler</button>
+          <button onclick="switchCategory('prekursor')" data-cat="prekursor" class="cat-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white/5 text-slate-300">Prekursor</button>
+          <button onclick="switchCategory('oot')" data-cat="oot" class="cat-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white/5 text-slate-300">OOT</button>
+          <button onclick="switchCategory('retur')" data-cat="retur" class="cat-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-white/5 text-slate-300">Retur</button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div class="flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-xl border border-white/10">
+            <span class="text-slate-400">PBF Tujuan Order:</span>
+            <input id="calc-target-pbf" type="text" placeholder="Nama PBF..." onchange="updateTargetPbf(this.value)" class="bg-transparent text-white font-semibold focus:outline-none w-40" />
+          </div>
+          <div class="flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-xl border border-white/10">
+            <span class="text-slate-400">Disc COD (%):</span>
+            <input id="calc-diskon-cod" type="number" min="0" max="100" step="0.1" value="0" onchange="updateDiskonCod(this.value)" class="bg-transparent text-emerald-300 font-mono font-bold focus:outline-none w-14 text-right" />
+          </div>
+          <button onclick="addCalcRow()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold">+ Tambah Baris</button>
+          <button onclick="applyBestPrices()" class="px-3 py-1.5 rounded-xl bg-teal-600/25 hover:bg-teal-600/40 text-teal-200 border border-teal-500/30 font-bold">Pilih PBF Termurah</button>
+          <button onclick="saveCurrentCategoryToSheet()" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Simpan ke Sheet</button>
+        </div>
+      </div>
+
+      <div class="bg-slate-900 border border-white/10 rounded-2xl overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-800/80 text-slate-300 uppercase text-[10px]">
+            <tr>
+              <th class="p-3">No</th>
+              <th class="p-3 min-w-[200px]">Nama Obat</th>
+              <th class="p-3 min-w-[110px]">Bentuk Sediaan</th>
+              <th class="p-3 min-w-[100px]">Kemasan / Satuan</th>
+              <th class="p-3 min-w-[110px] text-right">HNA (Rp)</th>
+              <th class="p-3 text-right">Disc %</th>
+              <th class="p-3 text-center">PPN 11%</th>
+              <th class="p-3 min-w-[110px] text-right">HPP / Jadi</th>
+              <th class="p-3 text-right">Minta</th>
+              <th class="p-3 text-right">Beli</th>
+              <th class="p-3 min-w-[130px]">PBF Order</th>
+              <th class="p-3 min-w-[190px]">Riwayat (&lt; Hari Ini)</th>
+              <th class="p-3 min-w-[110px] text-right">Subtotal</th>
+              <th class="p-3 text-center">Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="calc-tbody" class="divide-y divide-white/5"></tbody>
+        </table>
+      </div>
+
+      <div class="bg-slate-900 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div class="text-slate-400">
+          * Kolom <strong class="text-sky-300">Riwayat (&lt; Hari Ini)</strong> hanya membaca transaksi dari sheet <code class="text-slate-200">Riwayat_Pembelian</code> sebelum tanggal hari ini. Obat baru otomatis bertanda <span class="text-amber-300 font-semibold">Barang Baru (-)</span>.
+        </div>
+        <div class="flex items-center gap-6 font-mono">
+          <div>Subtotal: <span id="sum-subtotal" class="text-white font-bold">Rp 0</span></div>
+          <div>Netto Setelah COD: <span id="sum-netto" class="text-emerald-400 font-bold text-sm">Rp 0</span></div>
+          <button onclick="commitCurrentToHistory()" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-sans font-bold">Simpan ke Riwayat Hari Ini</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: USULAN & CETAK -->
+    <section id="view-usulan" class="space-y-4 hidden">
+      <div class="no-print bg-slate-900 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div class="flex items-center gap-2">
+          <span class="font-bold text-white">Dokumen Usulan Pengadaan (<span id="usulan-cat-label">REGULER</span>)</span>
+          <select id="usulan-orientation" onchange="renderUsulanDocument()" class="bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-white">
+            <option value="portrait">Portrait (A4 Standar)</option>
+            <option value="landscape">Landscape (A4 Lebar)</option>
+          </select>
+        </div>
+        <div class="flex items-center gap-2">
+          <button onclick="window.print()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold">Cetak / Simpan PDF</button>
+          <button onclick="commitCurrentToHistory()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Simpan Transaksi ke Riwayat</button>
+        </div>
+      </div>
+
+      <div id="print-sheet" class="print-sheet bg-white text-slate-900 rounded-2xl p-6 sm:p-8 shadow-2xl mx-auto max-w-4xl">
+        <div class="border-b-2 border-slate-800 pb-4 mb-4 flex flex-wrap justify-between gap-4">
+          <div>
+            <h2 class="text-lg font-black uppercase tracking-wide" id="doc-apotek">Apotek Sehat Sejahtera</h2>
+            <p class="text-xs text-slate-600" id="doc-alamat">Jl. Merdeka No. 45, Jakarta Pusat</p>
+            <p class="text-xs text-slate-600">SIPA: <span id="doc-sipa">-</span> &bull; Apoteker: <span id="doc-apoteker">-</span></p>
+          </div>
+          <div class="text-right text-xs">
+            <div class="font-bold uppercase text-indigo-800 text-sm">USULAN PENGADAAN OBAT</div>
+            <div>Kategori: <strong id="doc-kategori">REGULER</strong></div>
+            <div>Tanggal Dokumen: <strong id="doc-tanggal">-</strong></div>
+          </div>
+        </div>
+
+        <div class="mb-4 p-3 rounded-xl border border-emerald-600/30 bg-emerald-50 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span class="text-emerald-800 font-bold uppercase text-[10px] block">PBF Tujuan Order (Distributor)</span>
+            <span class="text-sm font-black text-slate-900" id="doc-pbf-order">-</span>
+          </div>
+          <div class="text-right font-semibold text-emerald-900">
+            Total Item Usulan: <span id="doc-item-count">0</span> Item
+          </div>
+        </div>
+
+        <table class="w-full text-[11px] border-collapse border border-slate-300">
+          <thead class="bg-teal-800 text-white">
+            <tr>
+              <th class="border border-slate-300 p-2 text-center w-8">No</th>
+              <th class="border border-slate-300 p-2 text-left">Nama Obat &amp; Sediaan</th>
+              <th class="border border-slate-300 p-2 text-center">Kemasan</th>
+              <th class="border border-slate-300 p-2 text-right">Qty Beli</th>
+              <th class="border border-slate-300 p-2 text-right">HPP Order</th>
+              <th class="border border-slate-300 p-2 text-right">Hist. Harga</th>
+              <th class="border border-slate-300 p-2 text-center">Tgl Beli</th>
+              <th class="border border-slate-300 p-2 text-left">PBF Terakhir</th>
+              <th class="border border-slate-300 p-2 text-right">Subtotal</th>
+            </tr>
+          </thead>
+          <tbody id="doc-tbody"></tbody>
+        </table>
+
+        <div class="mt-4 flex justify-between items-start text-xs">
+          <div class="text-slate-500 text-[10px] max-w-sm">
+            Catatan: History Harga, Tanggal Beli, dan PBF Terakhir hanya merujuk pada Riwayat Pembelian resmi sebelum tanggal dokumen ini.
+          </div>
+          <div class="text-right space-y-1 font-mono">
+            <div>Total Kotor: <strong id="doc-total-kotor">Rp 0</strong></div>
+            <div>Diskon COD (<span id="doc-cod-pct">0</span>%): <strong id="doc-cod-rp">Rp 0</strong></div>
+            <div class="text-sm font-bold text-teal-900 border-t border-slate-300 pt-1">Estimasi Netto: <span id="doc-total-netto">Rp 0</span></div>
+          </div>
+        </div>
+
+        <div class="mt-10 grid grid-cols-2 gap-8 text-xs text-center">
+          <div>
+            <p class="mb-14">Dibuat Oleh,</p>
+            <p class="font-bold border-t border-slate-400 inline-block px-6 pt-1">Bagian Pengadaan</p>
+          </div>
+          <div>
+            <p class="mb-14">Mengetahui, Apoteker Penanggung Jawab</p>
+            <p class="font-bold border-t border-slate-400 inline-block px-6 pt-1" id="doc-ttd-apoteker">apt. Penanggung Jawab</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: MASTER SKU -->
+    <section id="view-master" class="space-y-3 hidden">
+      <div class="bg-slate-900 border border-white/10 rounded-2xl p-4 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-bold text-white">Katalog Master Obat &amp; SKU (<span id="master-count">0</span>)</div>
+          <button onclick="saveGenericSheet('master')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Simpan ke Sheet Master</button>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <input id="add-m-nama" placeholder="Nama Obat + Sediaan (cth: Farsifen Tablet)" class="col-span-2 bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <input id="add-m-kemasan" placeholder="Kemasan (Box/Botol)" value="Box" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <input id="add-m-hna" type="number" placeholder="HNA (Rp)" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <button onclick="addMasterInline()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold">+ Tambah Obat Master</button>
+        </div>
+      </div>
+      <div class="bg-slate-900 border border-white/10 rounded-2xl overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-800 text-slate-300 uppercase text-[10px]">
+            <tr>
+              <th class="p-3">SKU</th><th class="p-3">Nama Obat</th><th class="p-3">Sediaan</th><th class="p-3">Kemasan</th>
+              <th class="p-3">Kategori</th><th class="p-3">PBF Utama</th><th class="p-3 text-right">HNA</th><th class="p-3 text-right">Stok</th><th class="p-3 text-center">Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="master-tbody" class="divide-y divide-white/5"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 4: PRICELIST PBF -->
+    <section id="view-pricelist" class="space-y-3 hidden">
+      <div class="bg-slate-900 border border-white/10 rounded-2xl p-4 space-y-3 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="font-bold text-white">Penawaran Harga PBF / Pricelist (<span id="pricelist-count">0</span>)</div>
+          <button onclick="saveGenericSheet('pricelist')" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold">Simpan ke Sheet Pricelist</button>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-6 gap-2">
+          <input id="add-pl-nama" placeholder="Nama Obat + Sediaan" class="col-span-2 bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <input id="add-pl-pbf" placeholder="Nama PBF" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <input id="add-pl-hna" type="number" placeholder="HNA (Rp)" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <input id="add-pl-disc" type="number" step="0.1" placeholder="Disc %" value="0" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <button onclick="addPricelistInline()" class="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold">+ Tambah Penawaran</button>
+        </div>
+      </div>
+      <div class="bg-slate-900 border border-white/10 rounded-2xl overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-800 text-slate-300 uppercase text-[10px]">
+            <tr>
+              <th class="p-3">Nama Obat</th><th class="p-3">PBF / Distributor</th><th class="p-3 text-right">HNA</th>
+              <th class="p-3 text-right">Disc %</th><th class="p-3 text-right">HPP Bersih</th><th class="p-3">Tgl Update</th><th class="p-3 text-center">Aksi</th>
+            </tr>
+          </thead>
+          <tbody id="pricelist-tbody" class="divide-y divide-white/5"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 5: RIWAYAT PEMBELIAN -->
+    <section id="view-history" class="space-y-3 hidden">
+      <div class="bg-slate-900 border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="font-bold text-white">Riwayat Pembelian Resmi (<span id="history-count">0</span>)</div>
+        <div class="text-slate-400">Menjadi satu-satunya sumber History Harga, Tanggal Beli, dan PBF Terakhir (&lt; hari ini).</div>
+      </div>
+      <div class="bg-slate-900 border border-white/10 rounded-2xl overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-800 text-slate-300 uppercase text-[10px]">
+            <tr>
+              <th class="p-3">Tanggal</th><th class="p-3">No SP</th><th class="p-3">Kategori</th><th class="p-3">Nama Obat</th>
+              <th class="p-3">Satuan</th><th class="p-3">PBF</th><th class="p-3 text-right">HPP</th><th class="p-3 text-right">Qty</th><th class="p-3 text-right">Total</th>
+            </tr>
+          </thead>
+          <tbody id="history-tbody" class="divide-y divide-white/5"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 6: DEFEKTA -->
+    <section id="view-defekta" class="space-y-3 hidden">
+      <div class="bg-slate-900 border border-white/10 rounded-2xl p-4 space-y-3 text-xs">
+        <div class="font-bold text-white">Buku Defekta &amp; Stok Menipis (<span id="defekta-count">0</span>)</div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <input id="add-def-nama" placeholder="Nama Obat Defekta" class="col-span-2 bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <input id="add-def-qty" type="number" placeholder="Jumlah Usul" value="1" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <button onclick="addDefektaInline()" class="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold">+ Catat Defekta</button>
+        </div>
+      </div>
+      <div class="bg-slate-900 border border-white/10 rounded-2xl overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-800 text-slate-300 uppercase text-[10px]">
+            <tr>
+              <th class="p-3">Nama Obat</th><th class="p-3">Kategori</th><th class="p-3 text-right">Stok</th>
+              <th class="p-3 text-right">Min Stok</th><th class="p-3 text-right">Usul Order</th><th class="p-3">Prioritas</th><th class="p-3">Status</th>
+            </tr>
+          </thead>
+          <tbody id="defekta-tbody" class="divide-y divide-white/5"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 7: DATA PBF -->
+    <section id="view-suppliers" class="space-y-3 hidden">
+      <div class="bg-slate-900 border border-white/10 rounded-2xl p-4 space-y-3 text-xs">
+        <div class="font-bold text-white">Daftar Supplier / PBF Rekanan (<span id="supplier-count">0</span>)</div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <input id="add-sup-nama" placeholder="Nama Resmi PBF / Distributor" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <input id="add-sup-sales" placeholder="Nama Sales" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <input id="add-sup-kontak" placeholder="Kontak / WA Sales" class="bg-slate-800 border border-white/10 rounded-xl px-3 py-1.5 text-white" />
+          <button onclick="addSupplierInline()" class="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold">+ Tambah PBF</button>
+        </div>
+      </div>
+      <div class="bg-slate-900 border border-white/10 rounded-2xl overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-800 text-slate-300 uppercase text-[10px]">
+            <tr>
+              <th class="p-3">Kode</th><th class="p-3">Nama PBF</th><th class="p-3">Sales</th><th class="p-3">Kontak</th><th class="p-3 text-right">Tempo (Hr)</th><th class="p-3 text-right">COD (%)</th>
+            </tr>
+          </thead>
+          <tbody id="supplier-tbody" class="divide-y divide-white/5"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 8: PROFIL APOTEK -->
+    <section id="view-settings" class="hidden">
+      <div class="bg-slate-900 border border-white/10 rounded-2xl p-6 max-w-xl space-y-4 text-xs">
+        <h3 class="text-sm font-bold text-white border-b border-white/10 pb-2">Profil Apotek &amp; Informasi SIPA</h3>
+        <div><label class="block text-slate-400 mb-1">Nama Apotek</label><input id="set-nama" class="w-full bg-slate-800 border border-white/10 rounded-xl px-3 py-2 text-white" /></div>
+        <div><label class="block text-slate-400 mb-1">Alamat Apotek</label><input id="set-alamat" class="w-full bg-slate-800 border border-white/10 rounded-xl px-3 py-2 text-white" /></div>
+        <div><label class="block text-slate-400 mb-1">Nomor SIPA</label><input id="set-sipa" class="w-full bg-slate-800 border border-white/10 rounded-xl px-3 py-2 text-white" /></div>
+        <div><label class="block text-slate-400 mb-1">Nama Apoteker Penanggung Jawab</label><input id="set-apoteker" class="w-full bg-slate-800 border border-white/10 rounded-xl px-3 py-2 text-white" /></div>
+        <button onclick="saveSettingsForm()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold">Simpan Profil Apotek</button>
+      </div>
+    </section>
+
+  </main>
+
+  <script>
+    var appState = {
+      todayLocal: '',
+      rows: { reguler: [], prekursor: [], oot: [], retur: [] },
+      diskonCOD: { reguler: 0, prekursor: 0, oot: 0, retur: 0 },
+      targetPbfOrder: { reguler: '', prekursor: '', oot: '', retur: '' },
+      masterList: [],
+      priceList: [],
+      history: [],
+      defektaList: [],
+      usulanObatList: [],
+      suppliers: [],
+      settings: {}
+    };
+    var activeTab = 'perhitungan';
+    var activeCategory = 'reguler';
+
+    function formatRp(num) {
+      return Number(num || 0).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+
+    function showToast(msg, type) {
+      var el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'no-print fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl text-xs font-bold shadow-2xl border ' +
+        (type === 'error' ? 'bg-rose-900 border-rose-500 text-rose-100' : 'bg-emerald-900 border-emerald-500 text-emerald-100');
+      el.classList.remove('hidden');
+      setTimeout(function() { el.classList.add('hidden'); }, 3500);
+    }
+
+    function getLocalToday() {
+      var d = new Date();
+      var y = d.getFullYear();
+      var m = String(d.getMonth() + 1).padStart(2, '0');
+      var day = String(d.getDate()).padStart(2, '0');
+      return y + '-' + m + '-' + day;
+    }
+
+    function extractDosageForm(str) {
+      var lower = String(str || '').toLowerCase();
+      var map = [
+        ['dry syrup', 'Dry Syrup'], ['sirup kering', 'Dry Syrup'], ['salep mata', 'Salep Mata'],
+        ['tetes mata', 'Tetes Mata'], ['tetes telinga', 'Tetes Telinga'], ['tablet', 'Tablet'],
+        ['tab', 'Tablet'], ['kaplet', 'Kaplet'], ['kapsul', 'Kapsul'], ['sirup', 'Sirup'],
+        ['syrup', 'Sirup'], ['syr', 'Sirup'], ['salep', 'Salep'], ['krim', 'Krim'], ['cream', 'Krim'],
+        ['gel', 'Gel'], ['drop', 'Drop'], ['tetes', 'Tetes'], ['injeksi', 'Injeksi'], ['inj', 'Injeksi']
+      ];
+      for (var i = 0; i < map.length; i++) {
+        if (new RegExp('\\b' + map[i][0] + '\\b', 'i').test(lower)) return map[i][1];
+      }
+      return '';
+    }
+
+    function cleanBaseName(str) {
+      return String(str || '')
+        .toLowerCase()
+        .replace(/\b(dry syrup|sirup kering|salep mata|tetes mata|tetes telinga|tablet|tab|kaplet|kapsul|sirup|syrup|syr|salep|krim|cream|gel|drop|tetes|injeksi|inj)\b/gi, ' ')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    // Penalaran client-side sinkron dengan aturan < Hari Ini & khusus dari Riwayat Pembelian
+    function resolvePreTodayHistory(row) {
+      var today = appState.todayLocal || getLocalToday();
+      if (row.isBarangBaru) return { harga: 0, tgl: '-', pbf: '-', isBaru: true };
+      var targetForm = row.bentukSediaan || extractDosageForm(row.nama) || extractDosageForm(row.kemasan);
+      var targetBase = cleanBaseName(row.nama);
+      if (!targetBase) return { harga: 0, tgl: '-', pbf: '-', isBaru: true };
+
+      var matches = (appState.history || []).filter(function(h) {
+        if (!h.tgl || !/^\d{4}-\d{2}-\d{2}$/.test(h.tgl) || h.tgl >= today) return false;
+        if (row.sku && h.sku && row.sku === h.sku) return true;
+        var hForm = h.bentukSediaan || extractDosageForm(h.nama) || extractDosageForm(h.satuan);
+        if (targetForm && hForm && targetForm.toLowerCase() !== hForm.toLowerCase()) return false;
+        return cleanBaseName(h.nama) === targetBase;
+      });
+      matches.sort(function(a, b) { return a.tgl < b.tgl ? 1 : -1; });
+      if (matches.length === 0) return { harga: 0, tgl: '-', pbf: '-', isBaru: true };
+      var top = matches[0];
+      return { harga: Number(top.hpp) || 0, tgl: top.tgl, pbf: top.pbf || '-', isBaru: false };
+    }
+
+    function reloadFromSheet() {
+      document.getElementById('loading-banner').classList.remove('hidden');
+      google.script.run
+        .withSuccessHandler(function(data) {
+          appState = data;
+          document.getElementById('loading-banner').classList.add('hidden');
+          renderAll();
+          showToast('Data berhasil dimuat dari Google Sheets.', 'success');
+        })
+        .withFailureHandler(function(err) {
+          document.getElementById('loading-banner').classList.add('hidden');
+          showToast('Gagal memuat Sheets: ' + err.message, 'error');
+        })
+        .getAppState();
+    }
+
+    function switchMainTab(tab) {
+      activeTab = tab;
+      ['perhitungan','usulan','master','pricelist','history','defekta','suppliers','settings'].forEach(function(id) {
+        document.getElementById('view-' + id).classList.toggle('hidden', id !== tab);
+      });
+      document.querySelectorAll('.nav-btn').forEach(function(btn) {
+        var isActive = btn.getAttribute('data-tab') === tab;
+        btn.className = 'nav-btn px-3 py-1.5 rounded-xl ' + (isActive ? 'bg-indigo-600 text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10');
+      });
+      if (tab === 'usulan') renderUsulanDocument();
+    }
+
+    function switchCategory(cat) {
+      activeCategory = cat;
+      document.querySelectorAll('.cat-btn').forEach(function(btn) {
+        var isActive = btn.getAttribute('data-cat') === cat;
+        btn.className = 'cat-btn px-3 py-1.5 rounded-xl text-xs font-bold ' + (isActive ? 'bg-indigo-600 text-white' : 'bg-white/5 text-slate-300');
+      });
+      renderPerhitungan();
+      if (activeTab === 'usulan') renderUsulanDocument();
+    }
+
+    function computeRowHpp(r) {
+      var hna = Number(r.hna) || 0;
+      var disc = Number(r.diskonPct) || 0;
+      var netto = hna * ((100 - disc) / 100);
+      return r.includePpn !== false ? Math.round(netto * 1.11 * 100) / 100 : Math.round(netto * 100) / 100;
+    }
+
+    function renderAll() {
+      document.getElementById('hdr-apotek-name').textContent = (appState.settings && appState.settings.namaApotek) || 'Beliboss Apotek';
+      document.getElementById('hdr-today').textContent = appState.todayLocal || getLocalToday();
+      renderPerhitungan();
+      renderUsulanDocument();
+      renderMaster();
+      renderPricelist();
+      renderHistory();
+      renderDefekta();
+      renderSuppliers();
+      renderSettings();
+    }
+
+    function renderPerhitungan() {
+      var rows = appState.rows[activeCategory] || [];
+      document.getElementById('calc-target-pbf').value = (appState.targetPbfOrder && appState.targetPbfOrder[activeCategory]) || '';
+      document.getElementById('calc-diskon-cod').value = (appState.diskonCOD && appState.diskonCOD[activeCategory]) || 0;
+
+      var tbody = document.getElementById('calc-tbody');
+      tbody.innerHTML = '';
+      var subtotalAll = 0;
+
+      rows.forEach(function(r, idx) {
+        var hpp = computeRowHpp(r);
+        r.hnaPlusPpn = hpp;
+        var qty = Number(r.beli) > 0 ? Number(r.beli) : Number(r.minta);
+        var sub = hpp * qty;
+        subtotalAll += sub;
+
+        var hist = resolvePreTodayHistory(r);
+        var histHtml = hist.isBaru
+          ? '<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">Barang Baru (-)</span>'
+          : '<div class="text-[11px] font-mono text-sky-300">Rp ' + formatRp(hist.harga) + '</div><div class="text-[10px] text-slate-400">' + hist.tgl + ' &bull; ' + hist.pbf + '</div>';
+
+        var tr = document.createElement('tr');
+        tr.className = 'hover:bg-white/[0.02]';
+        tr.innerHTML =
+          '<td class="p-2.5 text-slate-400 font-mono">' + (idx + 1) + '</td>' +
+          '<td class="p-2.5"><input value="' + (r.nama || '').replace(/"/g, '&quot;') + '" onchange="updateCalcField(' + idx + ',\'nama\',this.value)" class="w-full bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-white" placeholder="Nama obat..." /></td>' +
+          '<td class="p-2.5"><input value="' + (r.bentukSediaan || '').replace(/"/g, '&quot;') + '" onchange="updateCalcField(' + idx + ',\'bentukSediaan\',this.value)" class="w-full bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-white" placeholder="Tablet/Sirup..." /></td>' +
+          '<td class="p-2.5"><input value="' + (r.kemasan || r.satuan || '').replace(/"/g, '&quot;') + '" onchange="updateCalcField(' + idx + ',\'kemasan\',this.value)" class="w-full bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-white" placeholder="Box/Botol" /></td>' +
+          '<td class="p-2.5"><input type="number" value="' + (r.hna || 0) + '" onchange="updateCalcField(' + idx + ',\'hna\',Number(this.value))" class="w-full bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-right font-mono text-white" /></td>' +
+          '<td class="p-2.5"><input type="number" step="0.1" value="' + (r.diskonPct || 0) + '" onchange="updateCalcField(' + idx + ',\'diskonPct\',Number(this.value))" class="w-16 bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-right font-mono text-white" /></td>' +
+          '<td class="p-2.5 text-center"><input type="checkbox" ' + (r.includePpn !== false ? 'checked' : '') + ' onchange="updateCalcField(' + idx + ',\'includePpn\',this.checked)" /></td>' +
+          '<td class="p-2.5 text-right font-mono font-bold text-emerald-300">Rp ' + formatRp(hpp) + '</td>' +
+          '<td class="p-2.5"><input type="number" value="' + (r.minta || 0) + '" onchange="updateCalcField(' + idx + ',\'minta\',Number(this.value))" class="w-14 bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-right font-mono text-white" /></td>' +
+          '<td class="p-2.5"><input type="number" value="' + (r.beli || 0) + '" onchange="updateCalcField(' + idx + ',\'beli\',Number(this.value))" class="w-14 bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-right font-mono text-indigo-300 font-bold" /></td>' +
+          '<td class="p-2.5"><input value="' + (r.pbf || '').replace(/"/g, '&quot;') + '" onchange="updateCalcField(' + idx + ',\'pbf\',this.value)" class="w-full bg-slate-800 border border-white/10 rounded-lg px-2 py-1 text-white" placeholder="PBF..." /></td>' +
+          '<td class="p-2.5">' + histHtml + '</td>' +
+          '<td class="p-2.5 text-right font-mono font-bold text-white">Rp ' + formatRp(sub) + '</td>' +
+          '<td class="p-2.5 text-center"><button onclick="removeCalcRow(' + idx + ')" class="text-rose-400 hover:text-rose-300 font-bold">Hapus</button></td>';
+        tbody.appendChild(tr);
+      });
+
+      var codPct = Number((appState.diskonCOD && appState.diskonCOD[activeCategory]) || 0);
+      var nettoAll = subtotalAll * ((100 - codPct) / 100);
+      document.getElementById('sum-subtotal').textContent = 'Rp ' + formatRp(subtotalAll);
+      document.getElementById('sum-netto').textContent = 'Rp ' + formatRp(nettoAll);
+    }
+
+    function updateCalcField(idx, field, val) {
+      var row = appState.rows[activeCategory][idx];
+      row[field] = val;
+      if (field === 'kemasan') row.satuan = val;
+      if (field === 'nama' || field === 'kemasan' || field === 'bentukSediaan') {
+        var hist = resolvePreTodayHistory(row);
+        row.historyHarga = hist.harga;
+        row.tanggal = hist.tgl === '-' ? '' : hist.tgl;
+        row.pbfTerakhir = hist.pbf === '-' ? '' : hist.pbf;
+      }
+      renderPerhitungan();
+    }
+
+    function addCalcRow() {
+      appState.rows[activeCategory].push({
+        id: 'row_' + new Date().getTime(), sku: '', nama: '', bentukSediaan: '', kemasan: 'Box',
+        satuan: 'Box', pabrik: '', hna: 0, diskonPct: 0, includePpn: true, hnaPlusPpn: 0,
+        minta: 1, beli: 1, pbf: (appState.targetPbfOrder && appState.targetPbfOrder[activeCategory]) || '',
+        historyHarga: 0, tanggal: '', pbfTerakhir: '', stok: 0, catatan: ''
+      });
+      renderPerhitungan();
+    }
+
+    function removeCalcRow(idx) {
+      appState.rows[activeCategory].splice(idx, 1);
+      renderPerhitungan();
+    }
+
+    function updateTargetPbf(val) { appState.targetPbfOrder[activeCategory] = val; }
+    function updateDiskonCod(val) { appState.diskonCOD[activeCategory] = Number(val) || 0; renderPerhitungan(); }
+
+    function applyBestPrices() {
+      var updated = 0;
+      (appState.rows[activeCategory] || []).forEach(function(r) {
+        if (!r.nama) return;
+        var tForm = r.bentukSediaan || extractDosageForm(r.nama) || extractDosageForm(r.kemasan);
+        var tBase = cleanBaseName(r.nama);
+        var offers = (appState.priceList || []).filter(function(o) {
+          if (!o.nama || Number(o.hna) <= 0 || !o.pbf || o.pbf === '-') return false;
+          var oForm = extractDosageForm(o.nama);
+          if (tForm && oForm && tForm.toLowerCase() !== oForm.toLowerCase()) return false;
+          return cleanBaseName(o.nama) === tBase;
+        });
+        if (offers.length > 0) {
+          offers.sort(function(a, b) { return Number(a.hpp || a.hna) - Number(b.hpp || b.hna); });
+          r.pbf = offers[0].pbf;
+          r.hna = Number(offers[0].hna) || 0;
+          r.diskonPct = Number(offers[0].diskon) || 0;
+          updated++;
+        }
+      });
+      renderPerhitungan();
+      showToast(updated > 0 ? updated + ' baris diperbarui ke PBF termurah.' : 'Tidak ada penawaran Pricelist yang cocok.', 'success');
+    }
+
+    function saveCurrentCategoryToSheet() {
+      google.script.run
+        .withSuccessHandler(function() { showToast('Lembar Perhitungan tersimpan ke Google Sheets.', 'success'); })
+        .withFailureHandler(function(e) { showToast('Gagal menyimpan: ' + e.message, 'error'); })
+        .saveCalculationRows(activeCategory, appState.rows[activeCategory], appState.targetPbfOrder[activeCategory], appState.diskonCOD[activeCategory]);
+    }
+
+    function commitCurrentToHistory() {
+      var targetPbf = (appState.targetPbfOrder && appState.targetPbfOrder[activeCategory]) || '';
+      var noSp = 'SP-' + (appState.todayLocal || getLocalToday()).replace(/-/g, '');
+      google.script.run
+        .withSuccessHandler(function(res) {
+          appState = res.state;
+          renderAll();
+          showToast(res.addedCount + ' item disimpan ke Riwayat (' + res.txDate + '). History sebelumnya tetap terjaga.', 'success');
+        })
+        .withFailureHandler(function(e) { showToast('Gagal commit riwayat: ' + e.message, 'error'); })
+        .commitCategoryToHistory(activeCategory, targetPbf, noSp, appState.rows[activeCategory], appState.diskonCOD[activeCategory]);
+    }
+
+    function renderUsulanDocument() {
+      var s = appState.settings || {};
+      document.getElementById('doc-apotek').textContent = s.namaApotek || 'Apotek';
+      document.getElementById('doc-alamat').textContent = s.alamatApotek || '-';
+      document.getElementById('doc-sipa').textContent = s.sipaNo || '-';
+      document.getElementById('doc-apoteker').textContent = s.namaApoteker || '-';
+      document.getElementById('doc-ttd-apoteker').textContent = s.namaApoteker || 'Apoteker';
+      document.getElementById('doc-kategori').textContent = activeCategory.toUpperCase();
+      document.getElementById('usulan-cat-label').textContent = activeCategory.toUpperCase();
+      document.getElementById('doc-tanggal').textContent = appState.todayLocal || getLocalToday();
+      document.getElementById('doc-pbf-order').textContent = (appState.targetPbfOrder && appState.targetPbfOrder[activeCategory]) || 'Mengikuti PBF per Item';
+
+      var rows = (appState.rows[activeCategory] || []).filter(function(r) { return r.nama && (Number(r.beli) > 0 || Number(r.minta) > 0); });
+      document.getElementById('doc-item-count').textContent = rows.length;
+      var tbody = document.getElementById('doc-tbody');
+      tbody.innerHTML = '';
+      var totalKotor = 0;
+
+      rows.forEach(function(r, idx) {
+        var hpp = computeRowHpp(r);
+        var qty = Number(r.beli) > 0 ? Number(r.beli) : Number(r.minta);
+        var sub = hpp * qty;
+        totalKotor += sub;
+        var hist = resolvePreTodayHistory(r);
+        var tr = document.createElement('tr');
+        tr.innerHTML =
+          '<td class="border border-slate-300 p-2 text-center">' + (idx + 1) + '</td>' +
+          '<td class="border border-slate-300 p-2 font-semibold">' + r.nama + (r.bentukSediaan ? ' <span class="text-slate-500 font-normal">(' + r.bentukSediaan + ')</span>' : '') + '</td>' +
+          '<td class="border border-slate-300 p-2 text-center">' + (r.kemasan || r.satuan || '-') + '</td>' +
+          '<td class="border border-slate-300 p-2 text-right font-mono font-bold">' + qty + '</td>' +
+          '<td class="border border-slate-300 p-2 text-right font-mono">Rp ' + formatRp(hpp) + '</td>' +
+          '<td class="border border-slate-300 p-2 text-right font-mono">' + (hist.harga > 0 ? 'Rp ' + formatRp(hist.harga) : '-') + '</td>' +
+          '<td class="border border-slate-300 p-2 text-center font-mono">' + hist.tgl + '</td>' +
+          '<td class="border border-slate-300 p-2">' + hist.pbf + '</td>' +
+          '<td class="border border-slate-300 p-2 text-right font-mono font-bold">Rp ' + formatRp(sub) + '</td>';
+        tbody.appendChild(tr);
+      });
+
+      var codPct = Number((appState.diskonCOD && appState.diskonCOD[activeCategory]) || 0);
+      var codRp = totalKotor * (codPct / 100);
+      document.getElementById('doc-total-kotor').textContent = 'Rp ' + formatRp(totalKotor);
+      document.getElementById('doc-cod-pct').textContent = codPct;
+      document.getElementById('doc-cod-rp').textContent = 'Rp ' + formatRp(codRp);
+      document.getElementById('doc-total-netto').textContent = 'Rp ' + formatRp(totalKotor - codRp);
+    }
+
+    function renderMaster() {
+      var list = appState.masterList || [];
+      document.getElementById('master-count').textContent = list.length;
+      document.getElementById('master-tbody').innerHTML = list.map(function(m, i) {
+        return '<tr><td class="p-3 font-mono text-slate-400">' + (m.sku || '-') + '</td><td class="p-3 font-bold text-white">' + m.nama + '</td>' +
+          '<td class="p-3">' + (m.bentukSediaan || '-') + '</td><td class="p-3">' + (m.kemasan || m.satuan || '-') + '</td>' +
+          '<td class="p-3 uppercase text-indigo-300">' + m.kategori + '</td><td class="p-3">' + (m.pbf || '-') + '</td>' +
+          '<td class="p-3 text-right font-mono">Rp ' + formatRp(m.hna) + '</td><td class="p-3 text-right font-mono">' + (m.stok || 0) + '</td>' +
+          '<td class="p-3 text-center"><button onclick="appState.masterList.splice(' + i + ',1);renderMaster();" class="text-rose-400">Hapus</button></td></tr>';
+      }).join('');
+    }
+
+    function renderPricelist() {
+      var list = appState.priceList || [];
+      document.getElementById('pricelist-count').textContent = list.length;
+      document.getElementById('pricelist-tbody').innerHTML = list.map(function(p, i) {
+        return '<tr><td class="p-3 font-bold text-white">' + p.nama + '</td><td class="p-3 text-purple-300">' + p.pbf + '</td>' +
+          '<td class="p-3 text-right font-mono">Rp ' + formatRp(p.hna) + '</td><td class="p-3 text-right font-mono">' + (p.diskon || 0) + '%</td>' +
+          '<td class="p-3 text-right font-mono text-emerald-300 font-bold">Rp ' + formatRp(p.hpp) + '</td><td class="p-3 font-mono text-slate-400">' + (p.tglUpdate || '-') + '</td>' +
+          '<td class="p-3 text-center"><button onclick="appState.priceList.splice(' + i + ',1);renderPricelist();" class="text-rose-400">Hapus</button></td></tr>';
+      }).join('');
+    }
+
+    function renderHistory() {
+      var list = appState.history || [];
+      document.getElementById('history-count').textContent = list.length;
+      document.getElementById('history-tbody').innerHTML = list.map(function(h) {
+        return '<tr><td class="p-3 font-mono text-sky-300">' + h.tgl + '</td><td class="p-3 font-mono text-slate-400">' + (h.noSp || '-') + '</td>' +
+          '<td class="p-3 uppercase">' + h.kategori + '</td><td class="p-3 font-bold text-white">' + h.nama + '</td>' +
+          '<td class="p-3">' + (h.satuan || '-') + '</td><td class="p-3">' + h.pbf + '</td>' +
+          '<td class="p-3 text-right font-mono">Rp ' + formatRp(h.hpp) + '</td><td class="p-3 text-right font-mono">' + h.qty + '</td>' +
+          '<td class="p-3 text-right font-mono font-bold text-emerald-300">Rp ' + formatRp(h.total) + '</td></tr>';
+      }).join('');
+    }
+
+    function renderDefekta() {
+      var list = appState.defektaList || [];
+      document.getElementById('defekta-count').textContent = list.length;
+      document.getElementById('defekta-tbody').innerHTML = list.map(function(d) {
+        return '<tr><td class="p-3 font-bold text-white">' + d.nama + '</td><td class="p-3 uppercase">' + d.kategori + '</td>' +
+          '<td class="p-3 text-right font-mono">' + d.stok + '</td><td class="p-3 text-right font-mono">' + d.minStok + '</td>' +
+          '<td class="p-3 text-right font-mono text-teal-300 font-bold">' + d.jumlahUsul + '</td><td class="p-3 uppercase">' + d.prioritas + '</td><td class="p-3 uppercase">' + d.status + '</td></tr>';
+      }).join('');
+    }
+
+    function renderSuppliers() {
+      var list = appState.suppliers || [];
+      document.getElementById('supplier-count').textContent = list.length;
+      document.getElementById('supplier-tbody').innerHTML = list.map(function(s) {
+        return '<tr><td class="p-3 font-mono text-slate-400">' + (s.kode || '-') + '</td><td class="p-3 font-bold text-white">' + s.nama + '</td>' +
+          '<td class="p-3">' + (s.salesNama || '-') + '</td><td class="p-3">' + (s.salesKontak || '-') + '</td>' +
+          '<td class="p-3 text-right font-mono">' + (s.tempoHari || 0) + '</td><td class="p-3 text-right font-mono">' + (s.diskonCODDefault || 0) + '%</td></tr>';
+      }).join('');
+    }
+
+    function renderSettings() {
+      var s = appState.settings || {};
+      document.getElementById('set-nama').value = s.namaApotek || '';
+      document.getElementById('set-alamat').value = s.alamatApotek || '';
+      document.getElementById('set-sipa').value = s.sipaNo || '';
+      document.getElementById('set-apoteker').value = s.namaApoteker || '';
+    }
+
+    function addMasterInline() {
+      var nama = (document.getElementById('add-m-nama').value || '').trim();
+      if (!nama) return showToast('Isi nama obat terlebih dahulu.', 'error');
+      var hna = Number(document.getElementById('add-m-hna').value) || 0;
+      var kemasan = (document.getElementById('add-m-kemasan').value || 'Box').trim();
+      appState.masterList.unshift({ id: 'm_' + Date.now(), sku: 'SKU-' + Date.now().toString().slice(-4), nama: nama, kategori: activeCategory, bentukSediaan: extractDosageForm(nama), kemasan: kemasan, satuan: kemasan, pabrik: '', pbf: '-', hna: hna, includePpn: true, historyHarga: 0, tanggal: '', stok: 0, minStok: 5 });
+      document.getElementById('add-m-nama').value = '';
+      document.getElementById('add-m-hna').value = '';
+      renderMaster();
+    }
+
+    function addPricelistInline() {
+      var nama = (document.getElementById('add-pl-nama').value || '').trim();
+      var pbf = (document.getElementById('add-pl-pbf').value || '').trim();
+      if (!nama || !pbf) return showToast('Nama obat dan nama PBF wajib diisi.', 'error');
+      var hna = Number(document.getElementById('add-pl-hna').value) || 0;
+      var diskon = Number(document.getElementById('add-pl-disc').value) || 0;
+      var hpp = Math.round(hna * ((100 - diskon) / 100) * 1.11);
+      appState.priceList.unshift({ id: 'pl_' + Date.now(), sku: '', nama: nama, pbf: pbf, hna: hna, diskon: diskon, includePpn: true, hpp: hpp, tglUpdate: getLocalToday() });
+      document.getElementById('add-pl-nama').value = '';
+      document.getElementById('add-pl-pbf').value = '';
+      document.getElementById('add-pl-hna').value = '';
+      renderPricelist();
+    }
+
+    function addDefektaInline() {
+      var nama = (document.getElementById('add-def-nama').value || '').trim();
+      if (!nama) return showToast('Isi nama obat defekta.', 'error');
+      var jumlah = Number(document.getElementById('add-def-qty').value) || 1;
+      appState.defektaList.unshift({ id: 'def_' + Date.now(), sku: '', nama: nama, kategori: activeCategory, stok: 0, minStok: 5, satuan: 'Box', jumlahUsul: jumlah, prioritas: 'urgent', status: 'habis', tglDicatat: getLocalToday() });
+      document.getElementById('add-def-nama').value = '';
+      google.script.run.saveDefektaList(appState.defektaList);
+      renderDefekta();
+    }
+
+    function addSupplierInline() {
+      var nama = (document.getElementById('add-sup-nama').value || '').trim();
+      if (!nama) return showToast('Isi nama PBF terlebih dahulu.', 'error');
+      var sales = (document.getElementById('add-sup-sales').value || '').trim();
+      var kontak = (document.getElementById('add-sup-kontak').value || '').trim();
+      appState.suppliers.unshift({ id: 'sup_' + Date.now(), kode: 'PBF-' + (appState.suppliers.length + 1), nama: nama, salesNama: sales, salesKontak: kontak, tempoHari: 30, diskonCODDefault: 0 });
+      document.getElementById('add-sup-nama').value = '';
+      document.getElementById('add-sup-sales').value = '';
+      document.getElementById('add-sup-kontak').value = '';
+      google.script.run.saveSuppliersList(appState.suppliers);
+      renderSuppliers();
+    }
+
+    function saveGenericSheet(kind) {
+      if (kind === 'master') {
+        google.script.run.withSuccessHandler(function() { showToast('Master SKU disimpan ke Google Sheets.', 'success'); }).saveMasterList(appState.masterList);
+      } else if (kind === 'pricelist') {
+        google.script.run.withSuccessHandler(function() { showToast('Pricelist PBF disimpan ke Google Sheets.', 'success'); }).savePriceList(appState.priceList);
+      }
+    }
+
+    function saveSettingsForm() {
+      appState.settings = {
+        namaApotek: document.getElementById('set-nama').value,
+        alamatApotek: document.getElementById('set-alamat').value,
+        sipaNo: document.getElementById('set-sipa').value,
+        namaApoteker: document.getElementById('set-apoteker').value,
+        ppnRate: 11,
+      };
+      google.script.run
+        .withSuccessHandler(function() { renderAll(); showToast('Profil Apotek disimpan ke Google Sheets.', 'success'); })
+        .saveSettingsProfile(appState.settings);
+    }
+
+    window.onload = function() {
+      switchMainTab('perhitungan');
+      reloadFromSheet();
+    };
+  </script>
+</body>
+</html>

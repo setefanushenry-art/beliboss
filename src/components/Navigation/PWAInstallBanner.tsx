@@ -20,7 +20,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ onShowToast 
     if (isInstallable) {
       const success = await install();
       if (success && onShowToast) {
-        onShowToast('Aplikasi FarmasiPro berhasil dipasang ke perangkat Anda!', 'success');
+        onShowToast('Aplikasi Beliboss berhasil dipasang ke perangkat Anda!', 'success');
       }
     } else {
       setShowGuideModal(true);
@@ -32,7 +32,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ onShowToast 
       {/* Sleek Android App Banner (Sticky under header or top of mobile) */}
       <aside 
         aria-label="Pemasangan Aplikasi Android"
-        className="w-full bg-gradient-to-r from-indigo-900/90 via-slate-900/95 to-teal-900/90 border-b border-indigo-500/30 backdrop-blur-xl px-3 py-2.5 sm:px-4 text-xs shadow-lg relative z-30 transition-all"
+        className="w-full bg-gradient-to-r from-indigo-900/90 via-slate-900/95 to-teal-900/90 border-b border-indigo-500/30 backdrop-blur-xl px-3 py-2.5 sm:px-4 text-xs shadow-lg relative z-30 transition-all no-print"
       >
         <div className="max-w-7xl mx-auto flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -41,7 +41,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ onShowToast 
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="font-bold text-white tracking-wide text-xs">FarmasiPro Android App</span>
+                <span className="font-bold text-white tracking-wide text-xs">Beliboss Android App</span>
                 <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] px-1.5 py-0.2 rounded-md font-mono font-bold shrink-0">
                   {isAndroid ? 'Android Ready' : 'Mobile PWA'}
                 </span>
@@ -125,7 +125,7 @@ export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({ onShowToast 
                   </div>
                   <div className="flex items-start gap-2.5 bg-white/5 p-2.5 rounded-xl border border-white/10">
                     <span className="w-5 h-5 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center text-[10px] shrink-0">3</span>
-                    <p>Tekan <strong>Install / Tambah</strong>. Ikon <strong>FarmasiPro</strong> akan langsung muncul di beranda HP Anda.</p>
+                    <p>Tekan <strong>Install / Tambah</strong>. Ikon <strong>Beliboss</strong> akan langsung muncul di beranda HP Anda.</p>
                   </div>
                 </div>
               </div>

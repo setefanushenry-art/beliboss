@@ -115,7 +115,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleDeleteProfile = (id: string) => {
     if (profiles.length <= 1) {
-      alert('Minimal harus ada 1 profil apotek aktif.');
+      showToast?.('Minimal harus ada 1 profil apotek aktif.', 'warning');
       return;
     }
     const updated = profiles.filter((p) => p.id !== id);

@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Truck, Search, X, Check, Building2, Sparkles, MapPin, Tag } from 'lucide-react';
 import { SupplierItem, PriceOfferItem } from '../../types';
-import { calculateDrugSimilarity, normalizeDrugName } from '../../utils/bestPriceHelper';
+import { scoreDrugMatch, resolveEffectiveDosageDescriptor } from '../../utils/bestPriceHelper';
+import { isInvalidOrPlaceholderPbf } from '../../utils/masterPriceSync';
 
 interface PbfAutocompleteInputProps {
   id?: string;
@@ -13,11 +14,17 @@ interface PbfAutocompleteInputProps {
   suppliers: SupplierItem[];
   priceList?: PriceOfferItem[];
   drugName?: string;
+  drugKemasan?: string;
+  drugSatuan?: string;
+  drugBentukSediaan?: string;
+  drugSku?: string;
   placeholder?: string;
   className?: string;
+  inputClassName?: string;
   disabled?: boolean;
   compact?: boolean;
   autoFocus?: boolean;
+  theme?: 'light' | 'dark' | 'auto';
 }
 
 export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
@@ -30,11 +37,17 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
   suppliers = [],
   priceList = [],
   drugName = '',
+  drugKemasan = '',
+  drugSatuan = '',
+  drugBentukSediaan = '',
+  drugSku = '',
   placeholder = 'Cari / ketik nama PBF...',
   className = '',
+  inputClassName = '',
   disabled = false,
   compact = false,
   autoFocus = false,
+  theme = 'auto',
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState(value || '');
@@ -59,40 +72,57 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Find offers in priceList for this drug if drugName is provided
+  // Find offers in priceList for this drug + packaging/dosage form
   const drugOffersByPbf = useMemo(() => {
     const map = new Map<string, PriceOfferItem>();
     if (!drugName || !priceList || priceList.length === 0) return map;
 
-    const cleanDrug = drugName.trim().toLowerCase();
-    const cleanNorm = normalizeDrugName(cleanDrug);
+    const targetDesc = {
+      sku: drugSku,
+      nama: drugName,
+      kemasan: drugKemasan,
+      satuan: drugSatuan,
+      bentukSediaan: drugBentukSediaan,
+    };
+    const targetClinical = resolveEffectiveDosageDescriptor(targetDesc).clinicalForm;
 
+    const scoredOffers: { offer: PriceOfferItem; score: number }[] = [];
     priceList.forEach((offer) => {
       const offerDrugName = (offer.nama || (offer as any).namaObat || '').trim();
-      if (!offerDrugName || offer.hna <= 0) return;
+      if (!offerDrugName || offer.hna <= 0 || isInvalidOrPlaceholderPbf(offer.pbf)) return;
 
-      const offerDrugLower = offerDrugName.toLowerCase();
-      const offerNorm = normalizeDrugName(offerDrugLower);
-
-      const isMatch =
-        offerDrugLower === cleanDrug ||
-        (cleanNorm && offerNorm && cleanNorm === offerNorm) ||
-        offerDrugLower.includes(cleanDrug) ||
-        cleanDrug.includes(offerDrugLower) ||
-        calculateDrugSimilarity(cleanDrug, offerDrugLower) >= 0.65;
-
-      if (isMatch) {
-        const pbfKey = (offer.pbf || '').trim().toLowerCase();
-        if (pbfKey) {
-          const existing = map.get(pbfKey);
-          if (!existing || (offer.hpp && existing.hpp && offer.hpp < existing.hpp)) {
-            map.set(pbfKey, offer);
-          }
-        }
+      const score = scoreDrugMatch(targetDesc, {
+        sku: offer.sku,
+        nama: offerDrugName,
+      });
+      if (score >= 0.78) {
+        scoredOffers.push({ offer, score });
       }
     });
+
+    const filteredOffers =
+      targetClinical && scoredOffers.some((s) => s.score >= 0.85)
+        ? scoredOffers.filter((s) => s.score >= 0.85)
+        : scoredOffers;
+
+    const bestScoreByPbf = new Map<string, number>();
+    filteredOffers.forEach(({ offer, score }) => {
+      const pbfKey = (offer.pbf || '').trim().toLowerCase();
+      if (!pbfKey || isInvalidOrPlaceholderPbf(pbfKey)) return;
+      const existing = map.get(pbfKey);
+      const existingScore = bestScoreByPbf.get(pbfKey) || 0;
+      if (
+        !existing ||
+        score - existingScore >= 0.08 ||
+        (Math.abs(score - existingScore) < 0.08 && offer.hpp && existing.hpp && offer.hpp < existing.hpp)
+      ) {
+        map.set(pbfKey, offer);
+        bestScoreByPbf.set(pbfKey, score);
+      }
+    });
+
     return map;
-  }, [drugName, priceList]);
+  }, [drugName, drugKemasan, drugSatuan, drugBentukSediaan, drugSku, priceList]);
 
   // Combine known suppliers with any unique PBFs found in priceList
   const combinedSuppliers = useMemo(() => {
@@ -108,8 +138,9 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
 
     const seenNames = new Set<string>();
 
-    // 1. Add from suppliers master
+    // 1. Add from suppliers master (strictly valid inputted suppliers)
     suppliers.forEach((sup) => {
+      if (isInvalidOrPlaceholderPbf(sup.nama)) return;
       const nameKey = (sup.nama || '').trim().toLowerCase();
       if (nameKey && !seenNames.has(nameKey)) {
         seenNames.add(nameKey);
@@ -126,8 +157,9 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
       }
     });
 
-    // 2. Add extra PBFs from priceList if not already in suppliers
+    // 2. Add extra PBFs from priceList if not already in suppliers (strictly valid inputted PBFs)
     priceList.forEach((offer) => {
+      if (isInvalidOrPlaceholderPbf(offer.pbf)) return;
       const pbfName = (offer.pbf || '').trim();
       const pbfKey = pbfName.toLowerCase();
       if (pbfKey && !seenNames.has(pbfKey)) {
@@ -185,8 +217,8 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
     setSearchTerm(trimmed);
     setIsOpen(false);
 
-    // Automatically register new custom PBF to master suppliers if not existing
-    if (trimmed && trimmed !== '-' && trimmed.toLowerCase() !== 'n/a' && onAutoRegisterPbf) {
+    // Automatically register new custom PBF to master suppliers if not existing and valid
+    if (trimmed && !isInvalidOrPlaceholderPbf(trimmed) && onAutoRegisterPbf) {
       const isAlreadyInSuppliers = suppliers.some(
         (s) =>
           s.nama.toLowerCase() === trimmed.toLowerCase() ||
@@ -261,12 +293,14 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
     }
   }, [highlightedIndex]);
 
+  const isLight = theme === 'light' || (theme !== 'dark' && compact);
+
   return (
     <div ref={containerRef} className={`relative w-full ${className}`}>
       <div className="relative flex items-center">
         <Truck
-          className={`absolute left-2.5 shrink-0 text-slate-400 pointer-events-none ${
-            compact ? 'w-3 h-3 text-teal-700' : 'w-3.5 h-3.5 text-slate-400'
+          className={`absolute left-2.5 shrink-0 pointer-events-none ${
+            compact ? 'w-3 h-3 text-teal-700' : isLight ? 'w-3.5 h-3.5 text-slate-400' : 'w-3.5 h-3.5 text-slate-400'
           }`}
         />
         <input
@@ -295,11 +329,18 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
             }
           }}
           onKeyDown={handleKeyDown}
-          className={`w-full font-semibold transition focus:outline-none ${
-            compact
-              ? 'bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 focus:border-teal-600 rounded px-2 pl-7 py-1 text-xs text-slate-800'
-              : 'bg-white/5 hover:bg-white/10 focus:bg-white/15 border border-white/15 focus:border-indigo-400 rounded-xl px-3 pl-8 py-2 text-xs text-white'
-          }`}
+          className={
+            inputClassName ||
+            `w-full font-semibold transition focus:outline-none ${
+              compact
+                ? isLight
+                  ? 'bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 focus:border-teal-600 rounded px-2 pl-7 py-1 text-xs font-bold text-slate-800'
+                  : 'bg-white/5 hover:bg-white/10 focus:bg-white/15 border border-white/15 focus:border-teal-400 rounded px-2 pl-7 py-1 text-xs text-white'
+                : isLight
+                ? 'bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 focus:border-teal-600 rounded-xl px-3 pl-8 py-2 text-xs font-bold text-slate-900 placeholder:text-slate-400 shadow-xs'
+                : 'bg-white/5 hover:bg-white/10 focus:bg-white/15 border border-white/15 focus:border-indigo-400 rounded-xl px-3 pl-8 py-2 text-xs text-white placeholder:text-slate-400'
+            }`
+          }
         />
         {searchTerm && !disabled && (
           <button
@@ -310,7 +351,11 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
               onChange('');
               inputRef.current?.focus();
             }}
-            className="absolute right-2 p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 hover:text-slate-600 dark:hover:text-white transition cursor-pointer"
+            className={`absolute right-2 p-0.5 rounded-full transition cursor-pointer ${
+              isLight
+                ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-200'
+                : 'hover:bg-black/10 dark:hover:bg-white/10 text-slate-400 hover:text-slate-600 dark:hover:text-white'
+            }`}
             title="Hapus PBF"
           >
             <X className="w-3 h-3" />
@@ -320,18 +365,30 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
 
       {/* Floating Autosearch Dropdown */}
       {isOpen && !disabled && (
-        <div className="absolute left-0 right-0 z-50 mt-1 max-h-64 overflow-y-auto rounded-xl bg-slate-900 border border-teal-500/40 shadow-2xl backdrop-blur-xl text-left text-xs text-slate-200">
-          <div className="p-2 border-b border-white/10 bg-slate-950/80 flex items-center justify-between text-[10px] text-slate-400 font-bold uppercase tracking-wider">
+        <div
+          className={`absolute left-0 right-0 z-50 mt-1 max-h-64 overflow-y-auto rounded-xl border shadow-2xl backdrop-blur-xl text-left text-xs ${
+            isLight
+              ? 'bg-white border-slate-200 text-slate-800 shadow-slate-900/15'
+              : 'bg-slate-900 border-teal-500/40 text-slate-200'
+          }`}
+        >
+          <div
+            className={`p-2 border-b flex items-center justify-between text-[10px] font-bold uppercase tracking-wider ${
+              isLight
+                ? 'bg-slate-50 border-slate-200 text-slate-500'
+                : 'border-white/10 bg-slate-950/80 text-slate-400'
+            }`}
+          >
             <span className="flex items-center gap-1">
-              <Search className="w-3 h-3 text-teal-400" />
+              <Search className={`w-3 h-3 ${isLight ? 'text-teal-600' : 'text-teal-400'}`} />
               <span>Pilih Distributor / PBF</span>
             </span>
-            <span className="font-mono text-teal-300">
+            <span className={`font-mono ${isLight ? 'text-teal-700 font-bold' : 'text-teal-300'}`}>
               {filteredList.length} Ditemukan
             </span>
           </div>
 
-          <ul ref={listRef} className="py-1 divide-y divide-white/5">
+          <ul ref={listRef} className={`py-1 divide-y ${isLight ? 'divide-slate-100' : 'divide-white/5'}`}>
             {filteredList.map((item, idx) => {
               const isSelected = value && item.nama.toLowerCase() === value.toLowerCase();
               const isHighlighted = idx === highlightedIndex;
@@ -343,25 +400,53 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
                   onClick={() => handleSelect(item.nama, item.item, item.offer)}
                   className={`px-3 py-2 cursor-pointer transition flex items-center justify-between gap-2 ${
                     isHighlighted
-                      ? 'bg-teal-600/30 text-white'
+                      ? 'bg-teal-600 text-white'
                       : isSelected
-                      ? 'bg-teal-500/15 text-teal-200'
+                      ? isLight
+                        ? 'bg-teal-50 text-teal-900 border-l-2 border-teal-600'
+                        : 'bg-teal-500/15 text-teal-200'
+                      : isLight
+                      ? 'hover:bg-slate-50 text-slate-700'
                       : 'hover:bg-white/5 text-slate-300'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-white text-xs truncate">
+                      <span
+                        className={`font-bold text-xs truncate ${
+                          isHighlighted ? 'text-white' : isLight ? 'text-slate-900' : 'text-white'
+                        }`}
+                      >
                         {item.nama}
                       </span>
                       {item.kode && (
-                        <span className="text-[10px] font-mono font-black px-1.5 py-0.2 rounded bg-indigo-500/30 text-indigo-200 border border-indigo-400/30 shrink-0">
+                        <span
+                          className={`text-[10px] font-mono font-black px-1.5 py-0.2 rounded shrink-0 border ${
+                            isHighlighted
+                              ? 'bg-white/20 text-white border-white/30'
+                              : isLight
+                              ? 'bg-slate-100 text-slate-700 border-slate-200'
+                              : 'bg-indigo-500/30 text-indigo-200 border-indigo-400/30'
+                          }`}
+                        >
                           {item.kode}
                         </span>
                       )}
                       {item.kota && item.kota !== '-' && (
-                        <span className="text-[10px] text-slate-400 flex items-center gap-0.5 truncate shrink-0">
-                          <MapPin className="w-2.5 h-2.5 text-slate-500" />
+                        <span
+                          className={`text-[10px] flex items-center gap-0.5 truncate shrink-0 ${
+                            isHighlighted
+                              ? 'text-teal-100'
+                              : isLight
+                              ? 'text-slate-500'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          <MapPin
+                            className={`w-2.5 h-2.5 ${
+                              isHighlighted ? 'text-teal-200' : 'text-slate-400'
+                            }`}
+                          />
                           {item.kota}
                         </span>
                       )}
@@ -369,8 +454,20 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
 
                     {/* If this PBF has a price offer for this specific drug in pricelist */}
                     {item.offer && (
-                      <div className="mt-1 flex items-center gap-1 text-[10px] bg-emerald-500/15 text-emerald-300 px-2 py-0.5 rounded border border-emerald-500/30 font-semibold">
-                        <Sparkles className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <div
+                        className={`mt-1 flex items-center gap-1 text-[10px] px-2 py-0.5 rounded border font-semibold ${
+                          isHighlighted
+                            ? 'bg-white/20 text-white border-white/30'
+                            : isLight
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        }`}
+                      >
+                        <Sparkles
+                          className={`w-3 h-3 shrink-0 ${
+                            isHighlighted ? 'text-white' : isLight ? 'text-emerald-600' : 'text-emerald-400'
+                          }`}
+                        />
                         <span className="truncate">
                           Penawaran Obat: HNA Rp {Math.round(item.offer.hna).toLocaleString('id-ID')}
                           {((item.offer as any).diskonPct ?? item.offer.diskon) ? ` (Disc ${(item.offer as any).diskonPct ?? item.offer.diskon}%)` : ''}
@@ -382,7 +479,11 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
                   </div>
 
                   {isSelected && (
-                    <Check className="w-4 h-4 text-teal-400 shrink-0 ml-1" />
+                    <Check
+                      className={`w-4 h-4 shrink-0 ml-1 ${
+                        isHighlighted ? 'text-white' : isLight ? 'text-teal-600' : 'text-teal-400'
+                      }`}
+                    />
                   )}
                 </li>
               );
@@ -395,17 +496,35 @@ export const PbfAutocompleteInput: React.FC<PbfAutocompleteInputProps> = ({
                 onClick={() => handleSelect(searchTerm.trim())}
                 className={`px-3 py-2 cursor-pointer transition flex items-center justify-between gap-2 font-bold text-xs ${
                   highlightedIndex === filteredList.length
-                    ? 'bg-amber-600/30 text-amber-200'
+                    ? 'bg-amber-600 text-white'
+                    : isLight
+                    ? 'bg-amber-50 text-amber-900 hover:bg-amber-100 border-t border-amber-200'
                     : 'hover:bg-white/5 text-amber-300'
                 }`}
               >
                 <div className="flex items-center gap-2 truncate">
-                  <Building2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <Building2
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      highlightedIndex === filteredList.length
+                        ? 'text-white'
+                        : isLight
+                        ? 'text-amber-700'
+                        : 'text-amber-400'
+                    }`}
+                  />
                   <span className="truncate">
                     Daftarkan &amp; Gunakan PBF: <strong>"{searchTerm.trim()}"</strong>
                   </span>
                 </div>
-                <span className="text-[9px] bg-amber-400/20 text-amber-300 px-1.5 py-0.5 rounded border border-amber-400/30 uppercase shrink-0 font-mono">
+                <span
+                  className={`text-[9px] px-1.5 py-0.5 rounded border uppercase shrink-0 font-mono ${
+                    highlightedIndex === filteredList.length
+                      ? 'bg-white/20 text-white border-white/30'
+                      : isLight
+                      ? 'bg-amber-200 text-amber-900 border-amber-300'
+                      : 'bg-amber-400/20 text-amber-300 border-amber-400/30'
+                  }`}
+                >
                   Auto-Register
                 </span>
               </li>

@@ -28,13 +28,20 @@ import {
   Lock,
 } from 'lucide-react';
 import { AppStateData, LocalVaultFile } from '../../types';
-import { FileSystemManager } from '../../utils/fileSystem';
-import { SavedFilesManager } from './SavedFilesManager';
+
+const SavedFilesManager = React.lazy(() =>
+  import('./SavedFilesManager').then((m) => ({ default: m.SavedFilesManager }))
+);
+const AppsScriptPanel = React.lazy(() =>
+  import('./AppsScriptPanel').then((m) => ({ default: m.AppsScriptPanel }))
+);
+const getFileSystemManager = async () => (await import('../../utils/fileSystem')).FileSystemManager;
 import {
   loginWithGoogle,
   logoutFirebase,
   saveAppStateToCloud,
   loadAppStateFromCloud,
+  mergeLocalVaultBlobsOnRestore,
 } from '../../utils/firebase';
 
 interface InternalFileManagerProps {
@@ -46,6 +53,7 @@ interface InternalFileManagerProps {
   onShowToast: (msg: string, type?: 'success' | 'warning' | 'error' | 'info') => void;
   onOpenConfirmDialog: (title: string, message: string, onConfirm: () => void) => void;
   onOpenFirebaseSync?: () => void;
+  onOpenBackupUploadSync?: () => void;
   currentUser?: any;
   lastCloudSyncTime?: string | null;
   setLastCloudSyncTime?: (time: string | null) => void;
@@ -60,13 +68,14 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
   onShowToast,
   onOpenConfirmDialog,
   onOpenFirebaseSync,
+  onOpenBackupUploadSync,
   currentUser,
   lastCloudSyncTime,
   setLastCloudSyncTime,
 }) => {
   const [deviceFiles, setDeviceFiles] = useState<Array<{ name: string; kind: string; size?: number; lastModified?: number }>>([]);
   const [isLoadingDirectory, setIsLoadingDirectory] = useState(false);
-  const [activeTab, setActiveTab] = useState<'vault' | 'firebase' | 'device' | 'export' | 'settings'>('vault');
+  const [activeTab, setActiveTab] = useState<'vault' | 'firebase' | 'device' | 'export' | 'appsscript' | 'settings'>('vault');
   const [isDragOver, setIsDragOver] = useState(false);
   const [settingsForm, setSettingsForm] = useState(appState.settings);
   const [isFirebaseSyncing, setIsFirebaseSyncing] = useState(false);
@@ -80,6 +89,7 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
   const loadDeviceFiles = async () => {
     setIsLoadingDirectory(true);
     try {
+      const FileSystemManager = await getFileSystemManager();
       const files = await FileSystemManager.listFilesInConnectedDirectory();
       setDeviceFiles(files);
     } catch (err) {
@@ -99,6 +109,7 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
     onShowToast('Menyimpan semua data ke folder internal perangkat...', 'info');
 
     try {
+      const FileSystemManager = await getFileSystemManager();
       // 1. JSON full backup
       await FileSystemManager.exportAppStateToJSON(appState);
       // 2. Master list excel
@@ -220,6 +231,17 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
                 <span>Pilih &amp; Hubungkan Folder Lokal</span>
               </button>
             )}
+
+            {onOpenBackupUploadSync && (
+              <button
+                id="btn-open-backup-upload-sync"
+                onClick={onOpenBackupUploadSync}
+                className="bg-gradient-to-r from-amber-500/20 to-indigo-500/20 hover:from-amber-500/30 hover:to-indigo-500/30 text-amber-200 border border-amber-400/30 font-bold px-4 py-2.5 rounded-2xl text-xs flex items-center gap-2 shadow-lg transition cursor-pointer backdrop-blur-md justify-center w-full sm:w-auto"
+              >
+                <Upload className="w-4 h-4 text-amber-400" />
+                <span>Upload &amp; Auto-Sync Cadangan</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -300,6 +322,21 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
         >
           <FileSpreadsheet className="w-4 h-4 text-amber-400" />
           <span>Pusat Ekspor &amp; Konversi Berkas</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('appsscript')}
+          className={`pb-2.5 px-3 flex items-center gap-1.5 transition border-b-2 cursor-pointer whitespace-nowrap ${
+            activeTab === 'appsscript'
+              ? 'border-emerald-400 text-emerald-300 font-bold'
+              : 'border-transparent text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <FileCode className="w-4 h-4 text-emerald-400" />
+          <span>Google Apps Script</span>
+          <span className="bg-emerald-500/25 text-emerald-200 text-[9px] px-1.5 py-0.2 rounded-full font-mono font-bold">
+            GAS
+          </span>
         </button>
 
         <button
@@ -467,14 +504,16 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
 
       {/* 4. TAB 1 (DEFAULT): DAFTAR & MANAJEMEN BERKAS TERSIMPAN (SNAPSHOTS & VAULT) */}
       {activeTab === 'vault' && (
-        <SavedFilesManager
-          appState={appState}
-          onUpdateAppState={onUpdateAppState}
-          onShowToast={onShowToast}
-          onOpenConfirmDialog={onOpenConfirmDialog}
-          connectedFolder={connectedFolder}
-          onConnectFolder={onConnectFolder}
-        />
+        <React.Suspense fallback={null}>
+          <SavedFilesManager
+            appState={appState}
+            onUpdateAppState={onUpdateAppState}
+            onShowToast={onShowToast}
+            onOpenConfirmDialog={onOpenConfirmDialog}
+            connectedFolder={connectedFolder}
+            onConnectFolder={onConnectFolder}
+          />
+        </React.Suspense>
       )}
 
       {/* 4.5. TAB FIREBASE: CLOUD FIRESTORE SYNCHRONIZATION */}
@@ -663,7 +702,7 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
                             onShowToast('Data Cloud Kosong: Belum ada data apotek tersimpan di Firestore.', 'info');
                             return;
                           }
-                          onUpdateAppState(cloudData);
+                          onUpdateAppState(mergeLocalVaultBlobsOnRestore(cloudData, appState.vaultFiles));
                           const nowStr = new Date().toLocaleTimeString('id-ID');
                           if (setLastCloudSyncTime) setLastCloudSyncTime(nowStr);
                           onShowToast(`Database Berhasil Dipulihkan dari Cloud! (Pukul ${nowStr})`, 'success');
@@ -726,14 +765,15 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
               </p>
             </div>
             <button
-              onClick={() =>
-                FileSystemManager.exportPerhitunganToExcel(
+              onClick={async () => {
+                const FileSystemManager = await getFileSystemManager();
+                await FileSystemManager.exportPerhitunganToExcel(
                   appState.rows.reguler,
                   'reguler',
                   appState.diskonCOD.reguler,
                   appState.settings.namaApotek
-                )
-              }
+                );
+              }}
               className="w-full py-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer backdrop-blur-md shadow-lg shadow-emerald-500/10"
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
@@ -756,14 +796,34 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
               </p>
             </div>
             <button
-              onClick={() =>
-                FileSystemManager.exportUsulanToPDF(
+              onClick={async () => {
+                const activeProfile = (appState.pharmacyProfiles || []).find(
+                  (p) => p.id === appState.activePharmacyId
+                );
+                const effectiveSettings = activeProfile
+                  ? {
+                      ...appState.settings,
+                      namaApotek: activeProfile.namaApotek,
+                      alamatApotek: activeProfile.alamatApotek,
+                      sipaNo: activeProfile.sipaNo,
+                      namaApoteker: activeProfile.namaApoteker,
+                      siaNo: activeProfile.siaNo,
+                      teleponApotek: activeProfile.telepon,
+                    }
+                  : appState.settings;
+                const FileSystemManager = await getFileSystemManager();
+                await FileSystemManager.exportUsulanToPDF(
                   appState.rows.reguler,
                   'reguler',
                   appState.diskonCOD.reguler,
-                  appState.settings
-                )
-              }
+                  effectiveSettings,
+                  'portrait',
+                  appState.targetPbfOrder?.reguler,
+                  appState.history,
+                  appState.masterList,
+                  appState.priceList
+                );
+              }}
               className="w-full py-2.5 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer backdrop-blur-md shadow-lg shadow-rose-500/10"
             >
               <FileText className="w-4 h-4 text-rose-400" />
@@ -786,7 +846,10 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
               </p>
             </div>
             <button
-              onClick={() => FileSystemManager.exportMasterListToExcel(appState?.masterList || [])}
+              onClick={async () => {
+                const FileSystemManager = await getFileSystemManager();
+                await FileSystemManager.exportMasterListToExcel(appState?.masterList || []);
+              }}
               className="w-full py-2.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer backdrop-blur-md shadow-lg shadow-amber-500/10"
             >
               <FileSpreadsheet className="w-4 h-4 text-amber-400" />
@@ -809,7 +872,10 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
               </p>
             </div>
             <button
-              onClick={() => FileSystemManager.exportPriceListToExcel(appState.priceList)}
+              onClick={async () => {
+                const FileSystemManager = await getFileSystemManager();
+                await FileSystemManager.exportPriceListToExcel(appState.priceList);
+              }}
               className="w-full py-2.5 bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-500/30 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer backdrop-blur-md shadow-lg shadow-indigo-500/10"
             >
               <FileSpreadsheet className="w-4 h-4 text-indigo-400" />
@@ -832,7 +898,10 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
               </p>
             </div>
             <button
-              onClick={() => FileSystemManager.exportHistoryToExcel(appState.history)}
+              onClick={async () => {
+                const FileSystemManager = await getFileSystemManager();
+                await FileSystemManager.exportHistoryToExcel(appState.history);
+              }}
               className="w-full py-2.5 bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/30 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer backdrop-blur-md shadow-lg shadow-sky-500/10"
             >
               <FileSpreadsheet className="w-4 h-4 text-sky-400" />
@@ -855,7 +924,10 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
               </p>
             </div>
             <button
-              onClick={() => FileSystemManager.exportAppStateToJSON(appState)}
+              onClick={async () => {
+                const FileSystemManager = await getFileSystemManager();
+                await FileSystemManager.exportAppStateToJSON(appState);
+              }}
               className="w-full py-2.5 bg-indigo-600/90 hover:bg-indigo-500 text-white rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-lg shadow-indigo-500/20 border border-indigo-400/30 backdrop-blur-md"
             >
               <Download className="w-4 h-4" />
@@ -863,6 +935,18 @@ export const InternalFileManager: React.FC<InternalFileManagerProps> = ({
             </button>
           </div>
         </div>
+      )}
+
+      {/* 5B. TAB GOOGLE APPS SCRIPT */}
+      {activeTab === 'appsscript' && (
+        <React.Suspense fallback={null}>
+          <AppsScriptPanel
+            appState={appState}
+            onUpdateAppState={onUpdateAppState}
+            onShowToast={onShowToast}
+            onOpenConfirmDialog={onOpenConfirmDialog}
+          />
+        </React.Suspense>
       )}
 
       {/* 6. TAB 4: SETTINGS & APOTEK PROFILE */}

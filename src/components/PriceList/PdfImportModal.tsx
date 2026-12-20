@@ -23,6 +23,7 @@ import {
   Search,
 } from 'lucide-react';
 import { ExtractedPdfOffer, PdfParseResult } from '../../utils/pdfPbfParser';
+import { getLocalIsoDateString } from '../../utils/bestPriceHelper';
 import { MasterDrugItem, PriceOfferItem } from '../../types';
 
 interface PdfImportModalProps {
@@ -208,7 +209,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
         diskon: item.diskon,
         hpp: item.hpp,
         stok: item.stok || 0,
-        tglUpdate: docDate || new Date().toISOString().split('T')[0],
+        tglUpdate: docDate || getLocalIsoDateString(),
         kontakPbf: contact.trim() || item.kontakPbf,
         catatan: item.catatan || `Impor Dokumen PDF (${fileName})`,
       };

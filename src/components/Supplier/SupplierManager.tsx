@@ -22,6 +22,7 @@ import * as XLSX from 'xlsx';
 import { SupplierItem } from '../../types';
 import { createEmptySupplier } from '../../utils/db';
 import { FileSystemManager } from '../../utils/fileSystem';
+import { getLocalIsoDateString } from '../../utils/bestPriceHelper';
 
 interface SupplierManagerProps {
   suppliers: SupplierItem[];
@@ -127,7 +128,7 @@ export const SupplierManager: React.FC<SupplierManagerProps> = ({
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
 
-    const fileName = `Master_PBF_Distributor_${new Date().toISOString().split('T')[0]}.xlsx`;
+    const fileName = `Master_PBF_Distributor_${getLocalIsoDateString()}.xlsx`;
     const res = await FileSystemManager.saveBlobToInternalStorage(blob, fileName, 'Data PBF Excel (.xlsx)', '.xlsx');
     if (res.success) {
       showToast('Daftar PBF berhasil diekspor ke Excel!', 'success', res.savedPath);

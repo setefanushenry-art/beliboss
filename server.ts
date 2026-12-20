@@ -2,9 +2,9 @@ import express from "express";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import dotenv from "dotenv";
-import { requireAuth, AuthRequest } from "./src/middleware/auth.ts";
+import { requireAuth, type AuthRequest } from "./src/middleware/auth.ts";
 import { getOrCreateUser, savePharmacyState, getLatestPharmacyState } from "./src/db/users.ts";
 
 dotenv.config();
@@ -119,7 +119,7 @@ Instruksi ekstraksi:
 Fokuskan ekstraksi sesuai konteks hint: "${targetHint || 'general'}".`;
 
       const response = await client.models.generateContent({
-        model: "gemini-3.8-flash",
+        model: "gemini-4-hydrogen",
         contents: {
           parts: [
             {
@@ -191,6 +191,130 @@ Fokuskan ekstraksi sesuai konteks hint: "${targetHint || 'general'}".`;
     }
   });
 
+  // Scan Downloaded Usulan / Perhitungan Document (PNG / JPG / PDF)
+  app.post("/api/scan-usulan-document", async (req, res) => {
+    try {
+      const { fileBase64, mimeType = "image/png", fileName = "" } = req.body;
+
+      if (!fileBase64) {
+        return res.status(400).json({
+          error: "Berkas gambar atau PDF belum diunggah.",
+        });
+      }
+
+      const client = getGeminiClient();
+      if (!client) {
+        return res.status(503).json({
+          error: "Layanan Gemini API belum terkonfigurasi. Pastikan GEMINI_API_KEY terdaftar di Secrets.",
+        });
+      }
+
+      const cleanBase64 = String(fileBase64).replace(/^data:[^;]+;base64,/, "");
+      const validMimeType = String(mimeType).includes("pdf")
+        ? "application/pdf"
+        : mimeType || "image/png";
+
+      const systemPrompt = `Anda adalah sistem ekstraksi dokumen pengadaan apotek Indonesia dengan presisi tinggi.
+Tugas Anda adalah membaca gambar atau PDF dokumen "USULAN PENGADAAN" (atau tabel Perhitungan Obat) yang sebelumnya diunduh pengguna, agar pengguna dapat memuat ulang seluruh item untuk diedit kembali tanpa mengetik ulang.
+
+Nama file petunjuk (opsional): "${fileName}"
+
+Aturan ekstraksi WAJIB:
+1. Header Dokumen:
+   - "kategori": Lihat lencana atas (misal "USULAN PENGADAAN • REGULER" / PREKURSOR / OOT / RETUR). Isi huruf kecil: 'reguler', 'prekursor', 'oot', atau 'retur'. Default 'reguler'.
+   - "targetPbf": Ambil teks di kotak tengah "PBF TUJUAN ORDER (DISTRIBUTOR)" (misal "SEHAT JAYA ANUGERAH", "COCA - COLA", "SAKAJAYA MAKMUR ABADI"). Jika tertulis "-", kosongkan menjadi "-".
+   - "diskonCOD": Angka persentase pada baris "Diskon Tunai / COD (X%)" di kotak total kanan bawah (misal 0, 2, 5).
+   - "tanggalDokumen": Teks tanggal dokumen jika ada.
+   - "namaApotek": Nama apotek di kop atas.
+
+2. Baris Tabel Obat ("items"):
+   Ekstrak SETIAP baris item dari urutan atas ke bawah (NO 1, 2, 3, ...). Jangan melewati satu baris pun!
+   - "no": Nomor urut baris (integer).
+   - "sku": Nilai kolom SKU persis seperti terlihat (jika terpotong titik-titik seperti "SKU-REG-VL...", pertahankan apa adanya beserta titik-titiknya agar sistem pencocokan dapat mencocokkan awalan SKU). Jika "-", isi "".
+   - "nama": Nilai kolom NAMA OBAT persis seperti terlihat (termasuk dosis/ukuran dan tanda "..." jika terpotong di gambar).
+   - "pabrik": Nilai kolom PABRIK ("-" jika strip).
+   - "kemasan": Nilai kolom KEMASAN (misal "Box", "Karton", "Amplop", "Tablet", "Botol", "Strip", "Tube").
+   - "historyHarga": Angka murni kolom HIST. HARGA (0 jika "-").
+   - "tglBeli": Teks kolom TGL BELI ("" jika "-").
+   - "pbfTerakhir": Teks kolom PBF TERAKHIR ("" jika "-").
+   - "hargaJadi": Angka murni kolom HARGA JADI per satuan. PENTING: Format Indonesia menggunakan TITIK (.) sebagai pemisah ribuan dan KOMA (,) sebagai desimal! Contoh: "Rp 45.000,00" -> 45000; "Rp 22.550,00" -> 22550; "Rp 9.011,50" -> 9011.5. JANGAN pernah salah baca 45.000,00 menjadi 45 atau 4500000!
+   - "stok": Nilai kolom STOK sebagai string (misal "0", "5", "2 box").
+   - "pesan": Kuantitas integer pada kolom PESAN (misal 3, 4, 8, 12).
+   - "total": Angka murni kolom TOTAL (gunakan konversi format ribuan titik / desimal koma Indonesia yang sama). Validasi silang secara mental: hargaJadi * pesan ≈ total!
+   - "hna": Jika dokumen adalah sheet Perhitungan yang memiliki kolom HNA Satuan, isi nilainya (0 jika tidak ada).
+   - "diskonPct": Jika dokumen memiliki kolom Diskon (%), isi nilainya (0 jika tidak ada).`;
+
+      const response = await client.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                data: cleanBase64,
+                mimeType: validMimeType,
+              },
+            },
+            {
+              text: systemPrompt,
+            },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              kategori: { type: Type.STRING, description: "reguler, prekursor, oot, atau retur" },
+              targetPbf: { type: Type.STRING, description: "Nama PBF Tujuan Order" },
+              diskonCOD: { type: Type.NUMBER, description: "Persentase diskon COD" },
+              tanggalDokumen: { type: Type.STRING, description: "Tanggal dokumen" },
+              namaApotek: { type: Type.STRING, description: "Nama apotek di kop surat" },
+              items: {
+                type: Type.ARRAY,
+                description: "Daftar lengkap semua baris obat yang terbaca di tabel",
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    no: { type: Type.INTEGER },
+                    sku: { type: Type.STRING },
+                    nama: { type: Type.STRING },
+                    pabrik: { type: Type.STRING },
+                    kemasan: { type: Type.STRING },
+                    historyHarga: { type: Type.NUMBER },
+                    tglBeli: { type: Type.STRING },
+                    pbfTerakhir: { type: Type.STRING },
+                    hargaJadi: { type: Type.NUMBER },
+                    stok: { type: Type.STRING },
+                    pesan: { type: Type.NUMBER },
+                    total: { type: Type.NUMBER },
+                    hna: { type: Type.NUMBER },
+                    diskonPct: { type: Type.NUMBER },
+                  },
+                  required: ["nama", "pesan"],
+                },
+              },
+            },
+            required: ["items"],
+          },
+        },
+      });
+
+      const responseText = (response.text || "{}").trim();
+      const parsedData = JSON.parse(responseText);
+
+      return res.json({
+        success: true,
+        data: parsedData,
+      });
+    } catch (err: any) {
+      console.error("Error in /api/scan-usulan-document:", err);
+      return res.status(500).json({
+        error: err?.message || "Gagal memindai dokumen hasil unduhan.",
+      });
+    }
+  });
+
   // Synchronize authenticated user to PostgreSQL Cloud SQL
   app.post("/api/user/sync", requireAuth, async (req: AuthRequest, res) => {
     try {
@@ -227,7 +351,7 @@ Fokuskan ekstraksi sesuai konteks hint: "${targetHint || 'general'}".`;
       const email = req.user?.email || `${uid}@cloudsql.local`;
       await getOrCreateUser(uid, email, req.user?.name, req.user?.picture);
 
-      const saved = await savePharmacyState(uid, namaApotek || "Apotek FarmasiPro", stateData);
+      const saved = await savePharmacyState(uid, namaApotek || "Apotek Beliboss", stateData);
       return res.json({ success: true, data: saved });
     } catch (error: any) {
       console.error("Error in /api/cloudsql/save:", error);
@@ -279,12 +403,12 @@ Fokuskan ekstraksi sesuai konteks hint: "${targetHint || 'general'}".`;
       if (fs.existsSync(indexPath)) {
         res.sendFile(indexPath);
       } else {
-        res.status(200).send("<!DOCTYPE html><html><body><h1>FarmasiPro</h1><p>Aplikasi sedang dimuat...</p></body></html>");
+        res.status(200).send("<!DOCTYPE html><html><body><h1>Beliboss</h1><p>Aplikasi sedang dimuat...</p></body></html>");
       }
     });
   }
 
-  const PORT = 3000;
+  const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : DEFAULT_PORT;
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://0.0.0.0:${PORT} (mode: ${isProduction ? 'production' : 'development'})`);
   });

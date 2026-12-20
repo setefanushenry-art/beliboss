@@ -99,10 +99,13 @@ export const SavedFilesManager: React.FC<SavedFilesManagerProps> = ({
       (appState.masterList?.length || 0) +
       (appState.priceList?.length || 0);
 
+    const { vaultFiles: _omitVault, ...snapshotCore } = appState;
+    const serializedSnapshot = JSON.stringify(snapshotCore);
+
     const newVaultFile: LocalVaultFile = {
       id: 'vf_' + Date.now(),
       name: fileName,
-      size: JSON.stringify(appState).length,
+      size: serializedSnapshot.length,
       type: 'backup',
       timestamp: new Date().toLocaleString('id-ID', {
         day: '2-digit',
@@ -113,7 +116,7 @@ export const SavedFilesManager: React.FC<SavedFilesManagerProps> = ({
       }),
       category: 'Cadangan Database Komplit',
       itemCount: totalItems,
-      jsonData: JSON.parse(JSON.stringify(appState)),
+      jsonData: JSON.parse(serializedSnapshot),
     };
 
     const updatedVault = [newVaultFile, ...vaultFiles];

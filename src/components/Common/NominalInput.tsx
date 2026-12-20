@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Sparkles, X, RotateCcw } from 'lucide-react';
+import { parseFlexiblePrice, formatPriceForInput, formatMoney } from '../../utils/numberParser';
 
 interface NominalInputProps {
   id?: string;
@@ -42,46 +43,25 @@ export const NominalInput: React.FC<NominalInputProps> = ({
       if (value === 0 || isNaN(value) || value === null || value === undefined) {
         setDisplayValue('');
       } else {
-        setDisplayValue(Math.round(value).toLocaleString('id-ID'));
+        setDisplayValue(formatMoney(value));
       }
     }
   }, [value, isFocused]);
-
-  const parseRawValue = (str: string): number => {
-    if (!str) return 0;
-    // Support shorthand 'k' or 'rb' for thousand (e.g., "15k" => 15000, "1.5k" => 1500)
-    let clean = str.trim().toLowerCase();
-    let multiplier = 1;
-
-    if (clean.endsWith('jt') || clean.endsWith('m')) {
-      multiplier = 1000000;
-      clean = clean.replace(/jt|m/g, '');
-    } else if (clean.endsWith('k') || clean.endsWith('rb')) {
-      multiplier = 1000;
-      clean = clean.replace(/k|rb/g, '');
-    }
-
-    // Replace thousand dots and handle comma as decimal if needed
-    clean = clean.replace(/\./g, '').replace(',', '.');
-    const parsed = parseFloat(clean);
-    if (isNaN(parsed)) return 0;
-    return Math.round(parsed * multiplier);
-  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const rawInput = e.target.value;
     setDisplayValue(rawInput);
 
-    const parsedNum = parseRawValue(rawInput);
+    const parsedNum = parseFlexiblePrice(rawInput);
     const clampedNum = Math.max(min, max !== undefined ? Math.min(max, parsedNum) : parsedNum);
     onChange(clampedNum);
   };
 
   const handleFocus = (e: React.FocusEvent<HTMLInputElement>) => {
     setIsFocused(true);
-    // When focused, show plain number without dots for effortless editing if preferred, or leave as is
+    // When focused, show formatted input for effortless editing of integers or decimals
     if (value > 0) {
-      setDisplayValue(Math.round(value).toString());
+      setDisplayValue(formatPriceForInput(value, false));
     }
     if (autoSelectOnFocus) {
       setTimeout(() => e.target.select(), 10);
@@ -90,21 +70,21 @@ export const NominalInput: React.FC<NominalInputProps> = ({
 
   const handleBlur = () => {
     setIsFocused(false);
-    const parsedNum = parseRawValue(displayValue);
+    const parsedNum = parseFlexiblePrice(displayValue);
     const clamped = Math.max(min, max !== undefined ? Math.min(max, parsedNum) : parsedNum);
     onChange(clamped);
     if (clamped === 0) {
       setDisplayValue('');
     } else {
-      setDisplayValue(Math.round(clamped).toLocaleString('id-ID'));
+      setDisplayValue(formatMoney(clamped));
     }
   };
 
   const handleAddPreset = (inc: number) => {
-    const newVal = (value || 0) + inc;
+    const newVal = Math.round(((value || 0) + inc) * 100) / 100;
     const clamped = Math.max(min, max !== undefined ? Math.min(max, newVal) : newVal);
     onChange(clamped);
-    setDisplayValue(Math.round(clamped).toLocaleString('id-ID'));
+    setDisplayValue(formatMoney(clamped));
   };
 
   const handleClear = (e: React.MouseEvent) => {
@@ -132,14 +112,14 @@ export const NominalInput: React.FC<NominalInputProps> = ({
           ref={inputRef}
           id={id}
           type="text"
-          inputMode="numeric"
+          inputMode="decimal"
           value={displayValue}
           onChange={handleChange}
           onFocus={handleFocus}
           onBlur={handleBlur}
           disabled={disabled}
           placeholder={placeholder}
-          className={`w-full bg-white/5 border border-white/10 rounded-xl font-mono font-bold text-white transition placeholder-slate-500 focus:outline-hidden focus:border-indigo-400 focus:bg-white/10 focus:ring-1 focus:ring-indigo-400/30 backdrop-blur-md ${
+          className={`w-full bg-slate-900/70 border border-white/10 rounded-xl font-mono font-bold text-white transition placeholder-slate-500 focus:outline-hidden focus:border-indigo-400 focus:bg-slate-900 focus:ring-1 focus:ring-indigo-400/30 ${
             prefix ? 'pl-8' : ''
           } ${value > 0 ? 'pr-7' : 'pr-3'} text-right ${sizeClasses[size]} ${className}`}
         />
@@ -216,7 +196,8 @@ export const PercentageInput: React.FC<PercentageInputProps> = ({
       if (value === 0 || isNaN(value) || value === null || value === undefined) {
         setDisplayValue('');
       } else {
-        setDisplayValue(value.toString());
+        const isInt = Math.abs(value - Math.round(value)) < 0.001;
+        setDisplayValue(isInt ? String(Math.round(value)) : value.toString().replace('.', ','));
       }
     }
   }, [value, isFocused]);
@@ -224,10 +205,9 @@ export const PercentageInput: React.FC<PercentageInputProps> = ({
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
     setDisplayValue(raw);
-    const clean = raw.replace(',', '.');
-    const parsed = parseFloat(clean);
+    const parsed = parseFlexiblePrice(raw);
     if (!isNaN(parsed)) {
-      const clamped = Math.max(0, Math.min(100, parsed));
+      const clamped = Math.max(0, Math.min(100, Math.round(parsed * 100) / 100));
       onChange(clamped);
     } else {
       onChange(0);
@@ -236,12 +216,12 @@ export const PercentageInput: React.FC<PercentageInputProps> = ({
 
   const handleBlur = () => {
     setIsFocused(false);
-    const clean = displayValue.replace(',', '.');
-    const parsed = parseFloat(clean);
-    if (!isNaN(parsed)) {
-      const clamped = Math.max(0, Math.min(100, parsed));
+    const parsed = parseFlexiblePrice(displayValue);
+    if (!isNaN(parsed) && parsed > 0) {
+      const clamped = Math.max(0, Math.min(100, Math.round(parsed * 100) / 100));
       onChange(clamped);
-      setDisplayValue(clamped === 0 ? '' : clamped.toString());
+      const isInt = Math.abs(clamped - Math.round(clamped)) < 0.001;
+      setDisplayValue(isInt ? String(Math.round(clamped)) : clamped.toString().replace('.', ','));
     } else {
       onChange(0);
       setDisplayValue('');
@@ -270,7 +250,7 @@ export const PercentageInput: React.FC<PercentageInputProps> = ({
           onBlur={handleBlur}
           disabled={disabled}
           placeholder={placeholder}
-          className={`w-full bg-white/5 border border-white/10 rounded-xl font-mono font-bold text-amber-300 text-center transition placeholder-slate-500 focus:outline-hidden focus:border-amber-400 focus:bg-white/10 focus:ring-1 focus:ring-amber-400/30 backdrop-blur-md pr-6 ${sizeClasses[size]} ${className}`}
+          className={`w-full bg-slate-900/70 border border-white/10 rounded-xl font-mono font-bold text-amber-300 text-center transition placeholder-slate-500 focus:outline-hidden focus:border-amber-400 focus:bg-slate-900 focus:ring-1 focus:ring-amber-400/30 pr-6 ${sizeClasses[size]} ${className}`}
         />
         <span className="absolute right-2 text-amber-400/80 font-mono font-bold text-xs pointer-events-none">
           %

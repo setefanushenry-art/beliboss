@@ -1,12 +1,51 @@
-import { DrugCategory, MasterDrugItem, PriceOfferItem } from '../types';
+import { DrugCategory, MasterDrugItem, PriceOfferItem, VALID_EXPENSE_CATEGORIES } from '../types';
 import { generateSKU } from './db';
-import { normalizeDrugName, calculateDrugSimilarity } from './bestPriceHelper';
+import {
+  getLocalIsoDateString,
+  normalizeDrugName,
+  parseDrugNameAndDosage,
+  resolveEffectiveDosageDescriptor,
+  scoreDrugMatch,
+} from './bestPriceHelper';
 
 /**
- * Infer drug category from drug name keywords
+ * Strictly normalizes category input against the approved List Kategori Pengeluaran.
+ * Approved categories: 'reguler' | 'prekursor' | 'oot' | 'retur'.
+ * Renames any "retur barang" to "retur".
+ * If input is not in the list, maps to a valid list category.
+ */
+export function normalizeExpenseCategory(raw: string | undefined | null): DrugCategory {
+  if (!raw) return 'reguler';
+  const clean = raw.toString().trim().toLowerCase();
+
+  // Specifically handle "retur barang" -> "retur" as requested
+  if (clean.includes('retur') || clean.includes('return') || clean.includes('pengembalian')) {
+    return 'retur';
+  }
+
+  if (clean === 'prekursor' || clean.includes('prekursor')) {
+    return 'prekursor';
+  }
+
+  if (clean === 'oot' || clean.includes('obat-obat tertentu') || clean.includes('obat tertentu') || clean.includes('tertentu')) {
+    return 'oot';
+  }
+
+  // Any other category not in the expense category list falls back strictly to 'reguler'
+  return 'reguler';
+}
+
+/**
+ * Infer drug category from drug name keywords or notes.
+ * Strictly guarantees output belongs to VALID_EXPENSE_CATEGORIES.
  */
 export function inferDrugCategory(name: string): DrugCategory {
   const norm = (name || '').toLowerCase();
+
+  // Retur keywords (converts 'retur barang' to 'retur')
+  if (norm.includes('retur') || norm.includes('return') || norm.includes('pengembalian')) {
+    return 'retur';
+  }
 
   // Prekursor keywords (BPOM regulations)
   const prekursorKeywords = [
@@ -57,23 +96,21 @@ export function findMatchingMasterItem(
 ): MasterDrugItem | undefined {
   if (!offer.nama) return undefined;
 
-  // 1. Direct SKU match if offer has valid SKU
-  if (offer.sku && offer.sku.startsWith('SKU-')) {
-    const skuMatch = masterList.find((m) => m.sku.toLowerCase() === offer.sku.toLowerCase());
-    if (skuMatch) return skuMatch;
-  }
-
-  // 2. Exact or normalized name match
-  const offerNorm = normalizeDrugName(offer.nama);
-  const exactNormMatch = masterList.find((m) => normalizeDrugName(m.nama) === offerNorm);
-  if (exactNormMatch) return exactNormMatch;
-
-  // 3. High similarity match (>= 0.75)
   let bestMatch: MasterDrugItem | undefined = undefined;
   let bestScore = 0;
+
   for (const m of masterList) {
-    const score = calculateDrugSimilarity(offer.nama, m.nama);
-    if (score >= 0.75 && score > bestScore) {
+    const score = scoreDrugMatch(
+      { sku: offer.sku, nama: offer.nama },
+      {
+        sku: m.sku,
+        nama: m.nama,
+        satuan: m.satuan,
+        kemasan: m.kemasan,
+        bentukSediaan: m.bentukSediaan,
+      }
+    );
+    if (score >= 0.78 && score > bestScore) {
       bestScore = score;
       bestMatch = m;
     }
@@ -83,23 +120,85 @@ export function findMatchingMasterItem(
 }
 
 /**
- * Find matching Price Offer for a Master Item & PBF
+ * Checks if a distributor / PBF name is invalid, empty, or a generic placeholder.
+ * Strictly filters out words like 'Distributor', 'Distributor Utama', 'PBF', '-', etc.
+ */
+export function isInvalidOrPlaceholderPbf(pbf: string | undefined | null): boolean {
+  if (!pbf) return true;
+  const trimmed = pbf.trim().toLowerCase();
+  if (
+    !trimmed ||
+    trimmed === '-' ||
+    trimmed === '--' ||
+    trimmed === 'n/a' ||
+    trimmed === 'na' ||
+    trimmed === 'null' ||
+    trimmed === 'undefined' ||
+    trimmed === 'distributor' ||
+    trimmed === 'distributor utama' ||
+    trimmed === 'distributor terpilih' ||
+    trimmed === 'distributor pbf' ||
+    trimmed === 'pbf rekomendasi' ||
+    trimmed === 'pbf terpilih' ||
+    trimmed === 'pbf' ||
+    trimmed === 'tanpa pbf' ||
+    trimmed === 'belum diatur' ||
+    trimmed === 'supplier' ||
+    trimmed === 'suplier'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks if a price offer is valid.
+ * An offer is ONLY valid if:
+ * 1. It has a non-empty medicine name
+ * 2. It has an HNA > 0 (strictly positive price, Rp 0 is not a valid quote)
+ * 3. It has a real, user-inputted distributor name (not a generic placeholder)
+ */
+export function isValidPriceOffer(offer: PriceOfferItem | undefined | null): boolean {
+  if (!offer) return false;
+  if (!offer.nama || offer.nama.trim().length === 0) return false;
+  if (typeof offer.hna !== 'number' || isNaN(offer.hna) || offer.hna <= 0) return false;
+  if (isInvalidOrPlaceholderPbf(offer.pbf)) return false;
+  return true;
+}
+
+/**
+ * Find matching Price Offer for a Master Item & PBF.
+ * By default filters for valid offers with HNA > 0 and real PBF.
  */
 export function findMatchingPriceOffers(
   master: MasterDrugItem,
-  priceList: PriceOfferItem[]
+  priceList: PriceOfferItem[],
+  onlyValid = true
 ): PriceOfferItem[] {
   if (!master.nama) return [];
 
-  const masterNorm = normalizeDrugName(master.nama);
-  return priceList.filter((pl) => {
-    if (master.sku && pl.sku && master.sku.toLowerCase() === pl.sku.toLowerCase()) {
-      return true;
+  const scored: { pl: PriceOfferItem; score: number }[] = [];
+  priceList.forEach((pl) => {
+    if (onlyValid && !isValidPriceOffer(pl)) return;
+    const score = scoreDrugMatch(
+      {
+        sku: master.sku,
+        nama: master.nama,
+        satuan: master.satuan,
+        kemasan: master.kemasan,
+        bentukSediaan: master.bentukSediaan,
+      },
+      { sku: pl.sku, nama: pl.nama }
+    );
+    if (score >= 0.78) {
+      scored.push({ pl, score });
     }
-    const plNorm = normalizeDrugName(pl.nama);
-    if (plNorm === masterNorm) return true;
-    return calculateDrugSimilarity(master.nama, pl.nama) >= 0.75;
   });
+
+  if (scored.some((s) => s.score >= 0.85)) {
+    return scored.filter((s) => s.score >= 0.85).map((s) => s.pl);
+  }
+  return scored.map((s) => s.pl);
 }
 
 /**
@@ -120,11 +219,14 @@ export function syncOfferToMaster(
   const { autoCreateMaster = true, updateHnaIfCheaper = true } = options;
   const masterListCopy = [...currentMasterList];
   const matched = findMatchingMasterItem(offer, masterListCopy);
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalIsoDateString();
 
   let createdNewMaster = false;
   let syncedOffer = { ...offer };
   let targetMaster: MasterDrugItem | undefined = matched;
+
+  // If the offer has an invalid placeholder PBF or non-positive HNA, don't allow it to corrupt Master
+  const isOfferValid = isValidPriceOffer(offer);
 
   if (matched) {
     // Keep SKU synced
@@ -136,23 +238,35 @@ export function syncOfferToMaster(
       const offerHpp = offer.hpp || (offer.hna - offer.hna * (offer.diskon / 100)) * 1.11;
       const currentMasterHpp = (existing.hna || 0) * 1.11;
 
-      // Update master price if this offer is cheaper or if master had no HNA/PBF
+      // Update master price ONLY if offer is valid and cheaper, or if existing master had no valid price/PBF
+      const existingHasNoPbf = isInvalidOrPlaceholderPbf(existing.pbf);
       const shouldUpdatePrice =
-        updateHnaIfCheaper && (existing.hna <= 0 || offerHpp < currentMasterHpp || !existing.pbf || existing.pbf === '-');
+        isOfferValid &&
+        offer.hna > 0 &&
+        updateHnaIfCheaper &&
+        (existing.hna <= 0 || offerHpp < currentMasterHpp || existingHasNoPbf);
 
       if (shouldUpdatePrice) {
+        const computedFallbackHistoryHpp =
+          existing.historyHarga > 0
+            ? existing.historyHarga
+            : Math.round(offerHpp * 100) / 100;
+        const existingValidTgl =
+          existing.tanggal && existing.tanggal.trim() !== '' && existing.tanggal.trim() !== '-'
+            ? existing.tanggal.trim()
+            : '';
         masterListCopy[matchedIdx] = {
           ...existing,
-          historyHarga: existing.hna > 0 ? existing.hna : offer.hna,
+          historyHarga: computedFallbackHistoryHpp,
           hna: offer.hna,
-          pbf: offer.pbf || existing.pbf,
-          tanggal: offer.tglUpdate || today,
+          pbf: !isInvalidOrPlaceholderPbf(offer.pbf) ? offer.pbf.trim() : existing.pbf,
+          tanggal: existingValidTgl || offer.tglUpdate || today,
         };
         targetMaster = masterListCopy[matchedIdx];
       }
     }
-  } else if (autoCreateMaster && offer.nama.trim().length > 1) {
-    // Auto-create new Master item
+  } else if (autoCreateMaster && offer.nama.trim().length > 1 && isOfferValid) {
+    // Auto-create new Master item only if offer has valid data
     const inferredCategory = inferDrugCategory(offer.nama);
     const newSku = offer.sku && offer.sku.startsWith('SKU-') ? offer.sku : generateSKU(inferredCategory);
     syncedOffer.sku = newSku;
@@ -164,9 +278,9 @@ export function syncOfferToMaster(
       kategori: inferredCategory,
       pabrik: '-',
       kemasan: 'Box',
-      pbf: offer.pbf || '-',
-      hna: offer.hna,
-      historyHarga: offer.hna,
+      pbf: !isInvalidOrPlaceholderPbf(offer.pbf) ? offer.pbf.trim() : '-',
+      hna: offer.hna > 0 ? offer.hna : 0,
+      historyHarga: offer.hpp > 0 ? Math.round(offer.hpp * 100) / 100 : (offer.hna > 0 ? Math.round(offer.hna * ((100 - (offer.diskon || 0)) / 100) * 1.11 * 100) / 100 : 0),
       tanggal: offer.tglUpdate || today,
       stok: offer.stok || 0,
       minStok: 5,
@@ -188,7 +302,7 @@ export function syncOfferToMaster(
 
 /**
  * Synchronize a Master Item into Price List
- * If Master has PBF and HNA, ensures Price List has this distributor quotation
+ * If Master has a valid user-inputted PBF and HNA > 0, ensures Price List has this distributor quotation
  */
 export function syncMasterToPriceList(
   master: MasterDrugItem,
@@ -198,11 +312,12 @@ export function syncMasterToPriceList(
   createdOffer: boolean;
   updatedOffer: boolean;
 } {
-  const priceListCopy = [...currentPriceList];
-  const today = new Date().toISOString().split('T')[0];
+  // Purge any corrupted offers with placeholder PBF or 0 price
+  const priceListCopy = currentPriceList.filter((p) => isValidPriceOffer(p));
+  const today = getLocalIsoDateString();
 
   // Also update SKU & name for all matching price offers
-  const matchingOffers = findMatchingPriceOffers(master, priceListCopy);
+  const matchingOffers = findMatchingPriceOffers(master, priceListCopy, false);
   let updatedOffer = false;
 
   matchingOffers.forEach((offer) => {
@@ -217,12 +332,10 @@ export function syncMasterToPriceList(
     }
   });
 
-  // If Master has a valid HNA > 0, ensure Price List has a quotation
+  // If Master has a valid PBF and valid HNA > 0, ensure Price List has a quotation
   let createdOffer = false;
-  if (master.hna > 0) {
-    const effectivePbf = master.pbf && master.pbf !== '-' && master.pbf.trim().length > 0
-      ? master.pbf.trim()
-      : 'PBF Rekomendasi';
+  if (master.hna > 0 && !isInvalidOrPlaceholderPbf(master.pbf)) {
+    const effectivePbf = master.pbf.trim();
 
     const existingPbfOffer = priceListCopy.find(
       (p) =>
@@ -242,6 +355,7 @@ export function syncMasterToPriceList(
           ...priceListCopy[idx],
           sku: master.sku,
           nama: master.nama,
+          pbf: effectivePbf,
           hna: master.hna,
           hpp,
           tglUpdate: master.tanggal || today,
@@ -249,7 +363,7 @@ export function syncMasterToPriceList(
         updatedOffer = true;
       }
     } else {
-      // Create new PBF quotation
+      // Create new PBF quotation with the user-inputted distributor
       const hpp = master.hna * 1.11;
       priceListCopy.unshift({
         id: 'pl_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
@@ -261,7 +375,7 @@ export function syncMasterToPriceList(
         hpp,
         stok: master.stok || 0,
         tglUpdate: master.tanggal || today,
-        catatan: 'Sinkronisasi Otomatis dari Master SKU',
+        catatan: 'Sinkronisasi dari Master Obat',
       });
       createdOffer = true;
     }
@@ -277,9 +391,10 @@ export function syncMasterToPriceList(
 /**
  * Full Bidirectional Synchronization
  * - Matches all SKUs
+ * - Cleans corrupted placeholder distributors and 0-price quotes
  * - Creates missing Master items from Price List
  * - Creates/updates Price List entries from Master
- * - Updates Master HNA to lowest active PBF price
+ * - Updates Master HNA to lowest active valid PBF price
  */
 export function performFullMasterPriceSync(
   masterList: MasterDrugItem[],
@@ -297,14 +412,15 @@ export function performFullMasterPriceSync(
   };
 } {
   let currentMaster = [...masterList];
-  let currentPrice = [...priceList];
+  // Filter out any garbage/placeholder offers
+  let currentPrice = priceList.filter((p) => isValidPriceOffer(p));
   let newlyAddedToMaster = 0;
   let newlyAddedToPriceList = 0;
   let masterPricesOptimized = 0;
   let skusUnified = 0;
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalIsoDateString();
 
-  // Step 1: Process each Price Offer -> match to Master or create Master item
+  // Step 1: Process each valid Price Offer -> match to Master or create Master item
   currentPrice = currentPrice.map((offer) => {
     const matched = findMatchingMasterItem(offer, currentMaster);
     if (matched) {
@@ -312,7 +428,7 @@ export function performFullMasterPriceSync(
         skusUnified++;
       }
       return { ...offer, sku: matched.sku };
-    } else if (offer.nama.trim().length > 1) {
+    } else if (offer.nama.trim().length > 1 && isValidPriceOffer(offer)) {
       // Create in Master
       const cat = inferDrugCategory(offer.nama);
       const sku = offer.sku && offer.sku.startsWith('SKU-') ? offer.sku : generateSKU(cat);
@@ -323,9 +439,9 @@ export function performFullMasterPriceSync(
         kategori: cat,
         pabrik: '-',
         kemasan: 'Box',
-        pbf: offer.pbf || '-',
-        hna: offer.hna,
-        historyHarga: offer.hna,
+        pbf: !isInvalidOrPlaceholderPbf(offer.pbf) ? offer.pbf.trim() : '-',
+        hna: offer.hna > 0 ? offer.hna : 0,
+        historyHarga: offer.hpp > 0 ? Math.round(offer.hpp * 100) / 100 : (offer.hna > 0 ? Math.round(offer.hna * ((100 - (offer.diskon || 0)) / 100) * 1.11 * 100) / 100 : 0),
         tanggal: offer.tglUpdate || today,
         stok: offer.stok || 0,
         minStok: 5,
@@ -340,44 +456,70 @@ export function performFullMasterPriceSync(
 
   // Step 2: Process each Master Item -> sync to Price List and find best PBF price
   currentMaster = currentMaster.map((master) => {
-    // Find all price offers for this drug
-    const offers = findMatchingPriceOffers(master, currentPrice);
-
-    if (offers.length > 0) {
-      // Find lowest HPP offer
-      const sortedOffers = [...offers].sort((a, b) => a.hpp - b.hpp);
-      const bestOffer = sortedOffers[0];
-      const masterHpp = (master.hna || 0) * 1.11;
-
-      // If best PBF offer is cheaper than current master HNA or master has no PBF
-      if (bestOffer.hpp < masterHpp || !master.pbf || master.pbf === '-') {
-        masterPricesOptimized++;
-        return {
-          ...master,
-          pbf: bestOffer.pbf,
-          historyHarga: master.hna > 0 ? master.hna : bestOffer.hna,
-          hna: bestOffer.hna,
-          tanggal: bestOffer.tglUpdate || today,
-        };
-      }
-    } else if (master.pbf && master.pbf !== '-' && master.hna > 0) {
-      // Ensure master has at least one offer in price list
-      currentPrice.push({
-        id: 'pl_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
-        sku: master.sku,
-        nama: master.nama,
-        pbf: master.pbf,
-        hna: master.hna,
-        diskon: 0,
-        hpp: master.hna * 1.11,
-        stok: master.stok || 0,
-        tglUpdate: master.tanggal || today,
-        catatan: 'Sinkronisasi dari Master Obat',
-      });
-      newlyAddedToPriceList++;
+    // If master PBF was corrupted with 'Distributor' or placeholder, clean it
+    let cleanMaster = { ...master };
+    if (isInvalidOrPlaceholderPbf(cleanMaster.pbf)) {
+      cleanMaster.pbf = '-';
     }
 
-    return master;
+    // Find all valid price offers for this drug
+    const offers = findMatchingPriceOffers(cleanMaster, currentPrice, true);
+
+    if (offers.length > 0) {
+      // Find lowest HPP offer among valid offers
+      const sortedOffers = [...offers].sort((a, b) => a.hpp - b.hpp);
+      const bestOffer = sortedOffers[0];
+      const masterHpp = (cleanMaster.hna || 0) * 1.11;
+
+      // Update only if bestOffer is valid, has positive HPP, and is cheaper (or cleanMaster has no PBF)
+      if (
+        isValidPriceOffer(bestOffer) &&
+        bestOffer.hpp > 0 &&
+        (cleanMaster.hna <= 0 || bestOffer.hpp < masterHpp || cleanMaster.pbf === '-')
+      ) {
+        masterPricesOptimized++;
+        const preservedHistoryHarga =
+          cleanMaster.historyHarga > 0
+            ? cleanMaster.historyHarga
+            : Math.round(bestOffer.hpp * 100) / 100;
+        const preservedTanggal =
+          cleanMaster.tanggal && cleanMaster.tanggal.trim() !== '' && cleanMaster.tanggal.trim() !== '-'
+            ? cleanMaster.tanggal.trim()
+            : (bestOffer.tglUpdate || today);
+        return {
+          ...cleanMaster,
+          pbf: bestOffer.pbf.trim(),
+          historyHarga: preservedHistoryHarga,
+          hna: bestOffer.hna,
+          tanggal: preservedTanggal,
+        };
+      }
+    } else if (!isInvalidOrPlaceholderPbf(cleanMaster.pbf) && cleanMaster.hna > 0) {
+      // Ensure master has at least one offer in price list
+      const hpp = cleanMaster.hna * 1.11;
+      const alreadyHas = currentPrice.some(
+        (p) =>
+          (p.sku === cleanMaster.sku || normalizeDrugName(p.nama) === normalizeDrugName(cleanMaster.nama)) &&
+          p.pbf.toLowerCase().trim() === cleanMaster.pbf.toLowerCase().trim()
+      );
+      if (!alreadyHas) {
+        currentPrice.push({
+          id: 'pl_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+          sku: cleanMaster.sku,
+          nama: cleanMaster.nama,
+          pbf: cleanMaster.pbf.trim(),
+          hna: cleanMaster.hna,
+          diskon: 0,
+          hpp,
+          stok: cleanMaster.stok || 0,
+          tglUpdate: cleanMaster.tanggal || today,
+          catatan: 'Sinkronisasi dari Master Obat',
+        });
+        newlyAddedToPriceList++;
+      }
+    }
+
+    return cleanMaster;
   });
 
   return {
@@ -420,15 +562,22 @@ export interface GroupedPriceListDrug {
 
 /**
  * Group Price List by Drug / Master SKU
+ * - Ensures only valid offers (with positive prices and valid, non-placeholder PBF) are displayed.
+ * - Guarantees that any user-inputted distributor & price from the Master Drug List is included in the comparison!
+ * - Never shows fake "Distributor, Rp 0" as the lowest offer!
  */
 export function groupPriceListByDrug(
   priceList: PriceOfferItem[],
   masterList: MasterDrugItem[]
 ): GroupedPriceListDrug[] {
   const map = new Map<string, PriceOfferItem[]>();
+  const today = getLocalIsoDateString();
 
-  // Group price list items by drug
-  priceList.forEach((offer) => {
+  // 1. Filter out invalid or placeholder offers
+  const validOffers = (priceList || []).filter((offer) => isValidPriceOffer(offer));
+
+  // 2. Group valid price list items by drug SKU or normalized name
+  validOffers.forEach((offer) => {
     if (!offer.nama) return;
     const key = offer.sku && offer.sku.startsWith('SKU-') ? offer.sku : normalizeDrugName(offer.nama);
     const list = map.get(key) || [];
@@ -436,25 +585,101 @@ export function groupPriceListByDrug(
     map.set(key, list);
   });
 
+  // 3. For EVERY Master Drug item, guarantee that its user-inputted distributor is included
+  masterList.forEach((master) => {
+    const key = master.sku || normalizeDrugName(master.nama);
+    const currentList = map.get(key) || [];
+
+    // If master has a valid, non-placeholder PBF and HNA > 0, make sure it is in currentList
+    if (master.hna > 0 && !isInvalidOrPlaceholderPbf(master.pbf)) {
+      const pbfClean = master.pbf.trim();
+      const alreadyHasOfferFromThisPbf = currentList.some(
+        (o) => o.pbf.trim().toLowerCase() === pbfClean.toLowerCase()
+      );
+      if (!alreadyHasOfferFromThisPbf) {
+        currentList.push({
+          id: 'm_sync_' + master.id,
+          sku: master.sku,
+          nama: master.nama,
+          pbf: pbfClean,
+          hna: master.hna,
+          diskon: 0,
+          hpp: Math.round(master.hna * 1.11),
+          stok: master.stok || 0,
+          tglUpdate: master.tanggal || today,
+          catatan: 'Sinkronisasi dari Master Obat',
+        });
+      }
+    }
+
+    // Even if it has no offers yet, put in map so Master drug can be represented
+    if (!map.has(key)) {
+      map.set(key, currentList);
+    }
+  });
+
   const result: GroupedPriceListDrug[] = [];
 
   map.forEach((offers, key) => {
-    if (offers.length === 0) return;
-
     // Find master drug
     const firstOffer = offers[0];
     const master =
-      masterList.find((m) => m.sku === firstOffer.sku) ||
-      masterList.find((m) => normalizeDrugName(m.nama) === normalizeDrugName(firstOffer.nama)) ||
-      findMatchingMasterItem(firstOffer, masterList);
+      masterList.find((m) => m.sku === key) ||
+      (firstOffer?.sku ? masterList.find((m) => m.sku === firstOffer.sku) : undefined) ||
+      (firstOffer?.nama ? masterList.find((m) => normalizeDrugName(m.nama) === normalizeDrugName(firstOffer.nama)) : undefined) ||
+      (firstOffer ? findMatchingMasterItem(firstOffer, masterList) : undefined);
 
-    const nama = master ? master.nama : firstOffer.nama;
-    const sku = master ? master.sku : firstOffer.sku || 'SKU-BELUM-TERDAFTAR';
+    const nama = master ? master.nama : (firstOffer?.nama || key);
+    const sku = master ? master.sku : (firstOffer?.sku || 'SKU-BELUM-TERDAFTAR');
     const kategori: DrugCategory = master ? master.kategori : inferDrugCategory(nama);
     const masterHpp = master ? Math.round((master.hna || 0) * 1.11) : 0;
 
-    // Sort offers ascending by HPP
-    const sorted = [...offers].sort((a, b) => a.hpp - b.hpp);
+    // Filter offers again to ensure only strictly valid offers
+    const validDrugOffers = offers.filter((o) => isValidPriceOffer(o));
+
+    if (validDrugOffers.length === 0) {
+      // If no valid price offers exist, construct a clean fallback representation using master data if available
+      const fallbackPbf = (master && !isInvalidOrPlaceholderPbf(master.pbf)) ? master.pbf.trim() : '-';
+      const fallbackHna = master?.hna || 0;
+      const fallbackHpp = masterHpp;
+      const dummyOffer: PriceOfferItem = {
+        id: 'no_offer_' + (master?.id || key),
+        sku,
+        nama,
+        pbf: fallbackPbf,
+        hna: fallbackHna,
+        diskon: 0,
+        hpp: fallbackHpp,
+        stok: master?.stok || 0,
+        tglUpdate: master?.tanggal || today,
+        catatan: fallbackPbf !== '-' ? 'Data PBF dari Master Obat' : 'Belum ada data penawaran PBF',
+      };
+
+      result.push({
+        key,
+        nama,
+        sku,
+        kategori,
+        masterItem: master,
+        offersCount: 0,
+        offers: [],
+        lowestOffer: dummyOffer,
+        highestOffer: dummyOffer,
+        lowestHpp: fallbackHpp,
+        highestHpp: fallbackHpp,
+        priceSpreadRp: 0,
+        priceSpreadPct: 0,
+        masterHpp,
+        savingsVsMasterRp: 0,
+        savingsVsMasterPct: 0,
+        isMasterCheaper: true,
+        totalPbfStock: master?.stok || 0,
+      });
+      return;
+    }
+
+    // Sort valid offers ascending by HPP
+    const sorted = [...validDrugOffers].sort((a, b) => a.hpp - b.hpp);
     const lowestOffer = sorted[0];
     const highestOffer = sorted[sorted.length - 1];
     const lowestHpp = Math.round(lowestOffer.hpp);
@@ -462,11 +687,11 @@ export function groupPriceListByDrug(
     const priceSpreadRp = Math.max(0, highestHpp - lowestHpp);
     const priceSpreadPct = highestHpp > 0 ? (priceSpreadRp / highestHpp) * 100 : 0;
 
-    const savingsVsMasterRp = masterHpp > 0 ? Math.max(0, masterHpp - lowestHpp) : 0;
+    const savingsVsMasterRp = masterHpp > 0 && lowestHpp < masterHpp ? masterHpp - lowestHpp : 0;
     const savingsVsMasterPct = masterHpp > 0 ? (savingsVsMasterRp / masterHpp) * 100 : 0;
     const isMasterCheaper = masterHpp > 0 && masterHpp <= lowestHpp;
 
-    const totalPbfStock = offers.reduce((acc, curr) => acc + (curr.stok || 0), 0);
+    const totalPbfStock = validDrugOffers.reduce((acc, curr) => acc + (curr.stok || 0), 0);
 
     const enrichedOffers = sorted.map((o) => ({
       ...o,
@@ -480,7 +705,7 @@ export function groupPriceListByDrug(
       sku,
       kategori,
       masterItem: master,
-      offersCount: offers.length,
+      offersCount: validDrugOffers.length,
       offers: enrichedOffers,
       lowestOffer,
       highestOffer,
@@ -521,8 +746,11 @@ export function groupPriceListByPbf(
   const pbfMap = new Map<string, PriceOfferItem[]>();
   const lowestHppByDrug = new Map<string, number>();
 
+  // Filter only strictly valid offers
+  const validOffers = (priceList || []).filter((p) => isValidPriceOffer(p));
+
   // Determine lowest HPP per drug
-  priceList.forEach((p) => {
+  validOffers.forEach((p) => {
     const key = normalizeDrugName(p.nama);
     const currentMin = lowestHppByDrug.get(key) ?? Infinity;
     if (p.hpp < currentMin) {
@@ -530,9 +758,10 @@ export function groupPriceListByPbf(
     }
   });
 
-  // Group by PBF
-  priceList.forEach((offer) => {
-    const pbf = (offer.pbf || 'Lainnya').trim();
+  // Group by PBF (strictly excluding placeholder words)
+  validOffers.forEach((offer) => {
+    if (isInvalidOrPlaceholderPbf(offer.pbf)) return;
+    const pbf = offer.pbf.trim();
     const list = pbfMap.get(pbf) || [];
     list.push(offer);
     pbfMap.set(pbf, list);
@@ -675,12 +904,18 @@ export function searchDrugSuggestions(
     const matchPbf = m.pbf && m.pbf.toLowerCase().includes(q);
 
     if (matchName || matchSku || matchPabrik || matchPbf) {
-      const matchingOffers = findMatchingPriceOffers(m, priceList);
+      const matchingOffers = findMatchingPriceOffers(m, priceList, true);
       const sortedOffers = [...matchingOffers].sort((a, b) => a.hpp - b.hpp);
       const bestOffer = sortedOffers[0];
 
-      const norm = normalizeDrugName(m.nama);
+      const mClean = normalizeDrugName(parseDrugNameAndDosage(m.nama).cleanNama) || normalizeDrugName(m.nama);
+      const mDesc = resolveEffectiveDosageDescriptor({ nama: m.nama, satuan: m.satuan, kemasan: m.kemasan });
+      const norm = `${mClean}__${mDesc.clinicalForm || mDesc.containerUnit || ''}`;
       seenKeys.add(norm);
+
+      const validMasterPbf = !isInvalidOrPlaceholderPbf(m.pbf) ? m.pbf.trim() : '-';
+      const bestPbf = bestOffer && !isInvalidOrPlaceholderPbf(bestOffer.pbf) ? bestOffer.pbf.trim() : validMasterPbf;
+      const bestHna = bestOffer && bestOffer.hna > 0 ? bestOffer.hna : m.hna || 0;
 
       suggestions.push({
         nama: m.nama,
@@ -689,8 +924,8 @@ export function searchDrugSuggestions(
         pabrik: m.pabrik || '-',
         kemasan: m.kemasan || 'Box',
         satuan: m.satuan || 'Box',
-        pbf: bestOffer ? bestOffer.pbf : m.pbf || '-',
-        hna: bestOffer ? bestOffer.hna : m.hna || 0,
+        pbf: bestPbf,
+        hna: bestHna,
         diskon: bestOffer ? bestOffer.diskon : 0,
         stok: m.stok || (bestOffer?.stok ?? 0),
         source: matchingOffers.length > 0 ? 'both' : 'master',
@@ -701,9 +936,12 @@ export function searchDrugSuggestions(
     }
   });
 
-  // 2. Search Price List Items not yet included
+  // 2. Search Price List Items not yet included (strictly valid offers only)
   priceList.forEach((p) => {
-    const norm = normalizeDrugName(p.nama);
+    if (!isValidPriceOffer(p)) return;
+    const pClean = normalizeDrugName(parseDrugNameAndDosage(p.nama).cleanNama) || normalizeDrugName(p.nama);
+    const pDesc = resolveEffectiveDosageDescriptor({ nama: p.nama });
+    const norm = `${pClean}__${pDesc.clinicalForm || pDesc.containerUnit || ''}`;
     if (!seenKeys.has(norm)) {
       const matchName = p.nama.toLowerCase().includes(q);
       const matchPbf = p.pbf && p.pbf.toLowerCase().includes(q);
@@ -720,7 +958,7 @@ export function searchDrugSuggestions(
           pabrik: matched ? matched.pabrik : '-',
           kemasan: matched ? matched.kemasan : 'Box',
           satuan: matched ? matched.satuan : 'Box',
-          pbf: p.pbf,
+          pbf: p.pbf.trim(),
           hna: p.hna,
           diskon: p.diskon || 0,
           stok: p.stok || (matched?.stok ?? 0),

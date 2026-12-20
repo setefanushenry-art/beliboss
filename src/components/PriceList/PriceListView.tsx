@@ -31,11 +31,14 @@ import {
   Zap,
   Camera,
   X,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
 } from 'lucide-react';
 import { DrugCategory, MasterDrugItem, PriceOfferItem, ScannedMedicineData, SupplierItem } from '../../types';
 import { generateSKU } from '../../utils/db';
-import { parsePdfPriceOffers, PdfParseResult } from '../../utils/pdfPbfParser';
-import { PdfImportModal } from './PdfImportModal';
+import { getLocalIsoDateString } from '../../utils/bestPriceHelper';
+import type { PdfParseResult } from '../../utils/pdfPbfParser';
 import {
   groupPriceListByDrug,
   groupPriceListByPbf,
@@ -46,8 +49,14 @@ import {
   GroupedPriceListDrug,
   GroupedPriceListPbf,
 } from '../../utils/masterPriceSync';
-import { MedicineVisionScannerModal } from '../Scanner/MedicineVisionScannerModal';
 import { PbfAutocompleteInput } from '../Common/PbfAutocompleteInput';
+
+const PdfImportModal = React.lazy(() =>
+  import('./PdfImportModal').then((m) => ({ default: m.PdfImportModal }))
+);
+const MedicineVisionScannerModal = React.lazy(() =>
+  import('../Scanner/MedicineVisionScannerModal').then((m) => ({ default: m.MedicineVisionScannerModal }))
+);
 
 interface PriceListViewProps {
   priceList: PriceOfferItem[];
@@ -91,6 +100,35 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<'all' | DrugCategory>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'lowest' | 'in-stock' | 'unlinked'>('all');
   const [expandedDrugs, setExpandedDrugs] = useState<Record<string, boolean>>({});
+
+  // Table Sorting state
+  const [sortField, setSortField] = useState<'nama' | 'pbf' | 'hna' | 'hpp' | 'stok' | 'sku' | null>(null);
+  const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc');
+
+  const handleSort = (field: 'nama' | 'pbf' | 'hna' | 'hpp' | 'stok' | 'sku') => {
+    if (sortField === field) {
+      setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDirection('asc');
+    }
+  };
+
+  const handleResetSort = () => {
+    setSortField(null);
+    setSortDirection('asc');
+  };
+
+  const renderSortIcon = (field: 'nama' | 'pbf' | 'hna' | 'hpp' | 'stok' | 'sku') => {
+    if (sortField !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-500 opacity-60 group-hover/th:opacity-100 transition shrink-0" />;
+    }
+    return sortDirection === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 text-amber-400 font-bold shrink-0 animate-in fade-in duration-150" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 text-amber-400 font-bold shrink-0 animate-in fade-in duration-150" />
+    );
+  };
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingOffer, setEditingOffer] = useState<PriceOfferItem | null>(null);
@@ -167,7 +205,7 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
       diskon: diskonVal,
       hpp: hppVal,
       stok: scanned.stok || 0,
-      tglUpdate: new Date().toISOString().split('T')[0],
+      tglUpdate: getLocalIsoDateString(),
       kontakPbf: scanned.kontakPbf || '',
       catatan: scanned.catatan || 'Hasil Scan Kamera / Berkas AI',
     };
@@ -226,6 +264,7 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
 
     try {
       const arrayBuffer = await file.arrayBuffer();
+      const { parsePdfPriceOffers } = await import('../../utils/pdfPbfParser');
       const result = await parsePdfPriceOffers(arrayBuffer, masterList);
 
       if (result.items.length === 0) {
@@ -260,6 +299,7 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
     onShowToast(`Menganalisis dokumen PDF "${file.name}" untuk pengisian otomatis...`, 'info');
     try {
       const arrayBuffer = await file.arrayBuffer();
+      const { parsePdfPriceOffers } = await import('../../utils/pdfPbfParser');
       const result = await parsePdfPriceOffers(arrayBuffer, masterList);
 
       if (result.items.length > 0) {
@@ -359,6 +399,56 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
     });
   }, [groupedPbfs, search]);
 
+  // One-click Sorted Grouped Drugs
+  const sortedGroupedDrugs = useMemo(() => {
+    const list = [...filteredGroupedDrugs];
+    if (!sortField) return list;
+
+    return list.sort((a, b) => {
+      let comparison = 0;
+      if (sortField === 'nama') {
+        comparison = (a.nama || '').localeCompare(b.nama || '', 'id', { numeric: true, sensitivity: 'base' });
+      } else if (sortField === 'pbf') {
+        const pbfA = a.lowestOffer?.pbf || '';
+        const pbfB = b.lowestOffer?.pbf || '';
+        comparison = pbfA.localeCompare(pbfB, 'id', { numeric: true, sensitivity: 'base' });
+      } else if (sortField === 'hna') {
+        comparison = (a.lowestOffer?.hna || 0) - (b.lowestOffer?.hna || 0);
+      } else if (sortField === 'hpp') {
+        comparison = (a.lowestHpp || 0) - (b.lowestHpp || 0);
+      } else if (sortField === 'stok') {
+        comparison = (a.totalPbfStock || 0) - (b.totalPbfStock || 0);
+      } else if (sortField === 'sku') {
+        comparison = (a.sku || '').localeCompare(b.sku || '', 'id', { numeric: true });
+      }
+      return sortDirection === 'asc' ? comparison : -comparison;
+    });
+  }, [filteredGroupedDrugs, sortField, sortDirection]);
+
+  // One-click Sorted Flat Table Offers
+  const sortedFlatOffers = useMemo(() => {
+    const list = [...filteredFlatOffers];
+    if (!sortField) return list;
+
+    return list.sort((a, b) => {
+      let comparison = 0;
+      if (sortField === 'nama') {
+        comparison = (a.nama || '').localeCompare(b.nama || '', 'id', { numeric: true, sensitivity: 'base' });
+      } else if (sortField === 'pbf') {
+        comparison = (a.pbf || '').localeCompare(b.pbf || '', 'id', { numeric: true, sensitivity: 'base' });
+      } else if (sortField === 'hna') {
+        comparison = (a.hna || 0) - (b.hna || 0);
+      } else if (sortField === 'hpp') {
+        comparison = (a.hpp || 0) - (b.hpp || 0);
+      } else if (sortField === 'stok') {
+        comparison = (a.stok ?? 0) - (b.stok ?? 0);
+      } else if (sortField === 'sku') {
+        comparison = (a.sku || '').localeCompare(b.sku || '', 'id', { numeric: true });
+      }
+      return sortDirection === 'asc' ? comparison : -comparison;
+    });
+  }, [filteredFlatOffers, sortField, sortDirection]);
+
   const handleOpenAddModal = (presetName?: string, presetSku?: string) => {
     setEditingOffer(null);
     setNama(presetName || '');
@@ -407,7 +497,7 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
         sku: skuVal,
         kontakPbf: kontak.trim(),
         catatan: catatan.trim(),
-        tglUpdate: new Date().toISOString().split('T')[0],
+        tglUpdate: getLocalIsoDateString(),
       });
       onShowToast('Penawaran PBF berhasil diperbarui & disinkronkan!', 'success');
     } else {
@@ -422,7 +512,7 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
         stok: stokVal,
         kontakPbf: kontak.trim(),
         catatan: catatan.trim(),
-        tglUpdate: new Date().toISOString().split('T')[0],
+        tglUpdate: getLocalIsoDateString(),
       });
       onShowToast('Penawaran PBF baru berhasil ditambahkan & disinkronkan ke Master!', 'success');
     }
@@ -651,99 +741,78 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
                 </button>
               </div>
             )}
-          </div>
 
-          {/* Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => setIsScannerOpen(true)}
-              className="px-3.5 py-2 bg-gradient-to-r from-amber-500/25 to-indigo-500/25 hover:from-amber-500/35 hover:to-indigo-500/35 text-amber-200 border border-amber-400/40 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer backdrop-blur-md shadow-lg shadow-amber-500/10"
-              title="Scan faktur PBF atau foto kemasan obat secara otomatis"
-            >
-              <Camera className="w-4 h-4 text-amber-300" />
-              <span>Scan Faktur / Obat</span>
-            </button>
-
-            <button
-              id="pricelist-add-btn"
-              onClick={() => handleOpenAddModal()}
-              className="px-3.5 py-2 bg-amber-500/90 hover:bg-amber-400 text-slate-950 font-bold rounded-2xl text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20 border border-amber-400/30 transition cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Tambah Penawaran PBF</span>
-            </button>
-
-            {/* Upload & Auto-Read PDF PBF Button */}
-            <label className="px-3.5 py-2 bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer backdrop-blur-md shadow-lg shadow-rose-500/10">
-              {isPdfLoading ? (
-                <Loader2 className="w-3.5 h-3.5 text-rose-400 animate-spin" />
-              ) : (
-                <FileText className="w-3.5 h-3.5 text-rose-400" />
-              )}
-              <span>{isPdfLoading ? 'Membaca PDF...' : 'Unggah & Baca PDF PBF'}</span>
-              <input
-                ref={pdfInputRef}
-                type="file"
-                accept=".pdf, application/pdf"
-                onChange={handlePdfUpload}
-                disabled={isPdfLoading}
-                className="hidden"
-              />
-            </label>
-
-            <button
-              onClick={onExportExcel}
-              className="px-3 py-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Ekspor</span>
-            </button>
-
-            <label className="px-3 py-2 bg-white/5 hover:bg-white/15 text-slate-200 hover:text-white border border-white/10 rounded-2xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer">
-              <Upload className="w-3.5 h-3.5 text-amber-400" />
-              <span>Impor Excel</span>
-              <input type="file" accept=".xlsx, .xls, .csv" onChange={onImportExcel} className="hidden" />
-            </label>
-
-            <button
-              onClick={onResetPriceList}
-              className="p-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded-2xl text-xs transition cursor-pointer"
-              title="Reset seluruh daftar penawaran harga"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
+            {/* Active Sort Indicator */}
+            {sortField && (
+              <div className="flex items-center gap-1.5 bg-amber-500/15 border border-amber-400/30 text-amber-200 px-3 py-1 rounded-2xl text-[11px] font-medium animate-in fade-in duration-200">
+                <span>
+                  Urut: <strong className="text-white font-bold">{sortField === 'nama' ? 'Nama Obat' : sortField === 'pbf' ? 'Distributor / PBF' : sortField === 'hna' ? 'HNA' : sortField === 'hpp' ? 'HPP (+PPN)' : sortField === 'sku' ? 'Kode SKU' : 'Stok'}</strong> ({sortDirection === 'asc' ? 'A-Z / Termurah' : 'Z-A / Termahal'})
+                </span>
+                <button
+                  onClick={handleResetSort}
+                  className="p-0.5 hover:bg-amber-400/20 rounded-md text-amber-300 hover:text-white transition cursor-pointer"
+                  title="Reset pengurutan"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
 
       {/* PDF RESULT MODAL */}
-      <PdfImportModal
-        isOpen={isPdfModalOpen}
-        onClose={() => setIsPdfModalOpen(false)}
-        parseResult={pdfParseResult}
-        fileName={pdfFileName}
-        masterList={masterList}
-        onConfirmImport={handleConfirmPdfBulkImport}
-        onShowToast={onShowToast}
-      />
+      {isPdfModalOpen && (
+        <React.Suspense fallback={null}>
+          <PdfImportModal
+            isOpen={isPdfModalOpen}
+            onClose={() => setIsPdfModalOpen(false)}
+            parseResult={pdfParseResult}
+            fileName={pdfFileName}
+            masterList={masterList}
+            onConfirmImport={handleConfirmPdfBulkImport}
+            onShowToast={onShowToast}
+          />
+        </React.Suspense>
+      )}
 
       {/* 3. MAIN CONTENT: VIEW MODES */}
 
       {/* VIEW MODE 1: GROUPED BY DRUG (ORGANIZED KOMPARASI PER OBAT) */}
       {viewMode === 'grouped-drug' && (
         <div className="space-y-3">
-          {filteredGroupedDrugs.length === 0 ? (
+          {sortedGroupedDrugs.length === 0 ? (
             <div className="bg-white/[0.04] backdrop-blur-2xl border border-white/10 rounded-3xl p-10 text-center text-slate-400 text-xs">
               Tidak ada data penawaran harga obat yang cocok dengan filter pencarian.
             </div>
           ) : (
-            filteredGroupedDrugs.map((drug) => {
-              const isExpanded = expandedDrugs[drug.key] ?? (drug.offersCount > 1 || filteredGroupedDrugs.length <= 5);
+            sortedGroupedDrugs.map((drug) => {
+              const isExpanded = expandedDrugs[drug.key] ?? (drug.offersCount > 1 || sortedGroupedDrugs.length <= 5);
+
+              // Sort offers inside card if sortField is pbf, hna, hpp, or stok
+              const displayOffers = [...drug.offers];
+              if (sortField === 'pbf') {
+                displayOffers.sort((a, b) =>
+                  sortDirection === 'asc' ? a.pbf.localeCompare(b.pbf, 'id') : b.pbf.localeCompare(a.pbf, 'id')
+                );
+              } else if (sortField === 'hna') {
+                displayOffers.sort((a, b) =>
+                  sortDirection === 'asc' ? a.hna - b.hna : b.hna - a.hna
+                );
+              } else if (sortField === 'hpp') {
+                displayOffers.sort((a, b) =>
+                  sortDirection === 'asc' ? a.hpp - b.hpp : b.hpp - a.hpp
+                );
+              } else if (sortField === 'stok') {
+                displayOffers.sort((a, b) =>
+                  sortDirection === 'asc' ? (a.stok ?? 0) - (b.stok ?? 0) : (b.stok ?? 0) - (a.stok ?? 0)
+                );
+              }
 
               return (
                 <div
                   key={drug.key}
-                  className="bg-white/[0.04] backdrop-blur-2xl border border-white/10 hover:border-white/20 rounded-3xl overflow-hidden shadow-xl transition-all"
+                  className="bg-slate-900/75 border border-white/10 hover:border-white/20 rounded-3xl overflow-hidden shadow-lg transition-colors"
                 >
                   {/* Card Header */}
                   <div
@@ -861,18 +930,54 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
                         <table className="w-full text-xs text-left border-collapse">
                           <thead>
                             <tr className="border-b border-white/10 text-[11px] text-slate-400 font-semibold">
-                              <th className="p-2 min-w-[140px]">DISTRIBUTOR / PBF</th>
-                              <th className="p-2 text-right min-w-[100px]">HNA SATUAN</th>
+                              <th
+                                onClick={() => handleSort('pbf')}
+                                className="p-2 min-w-[140px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                                title="Klik untuk mengurutkan berdasarkan Distributor / PBF"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className={sortField === 'pbf' ? 'text-amber-300 font-bold' : ''}>DISTRIBUTOR / PBF</span>
+                                  {renderSortIcon('pbf')}
+                                </div>
+                              </th>
+                              <th
+                                onClick={() => handleSort('hna')}
+                                className="p-2 text-right min-w-[100px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                                title="Klik untuk mengurutkan berdasarkan HNA Satuan"
+                              >
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <span className={sortField === 'hna' ? 'text-amber-300 font-bold' : ''}>HNA SATUAN</span>
+                                  {renderSortIcon('hna')}
+                                </div>
+                              </th>
                               <th className="p-2 text-center min-w-[70px]">DISKON</th>
-                              <th className="p-2 text-right min-w-[115px]">HPP (+PPN 11%)</th>
-                              <th className="p-2 text-center min-w-[75px]">STOK PBF</th>
+                              <th
+                                onClick={() => handleSort('hpp')}
+                                className="p-2 text-right min-w-[115px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                                title="Klik untuk mengurutkan berdasarkan HPP (+PPN 11%)"
+                              >
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <span className={sortField === 'hpp' ? 'text-amber-300 font-bold' : ''}>HPP (+PPN 11%)</span>
+                                  {renderSortIcon('hpp')}
+                                </div>
+                              </th>
+                              <th
+                                onClick={() => handleSort('stok')}
+                                className="p-2 text-center min-w-[75px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                                title="Klik untuk mengurutkan berdasarkan Stok PBF"
+                              >
+                                <div className="flex items-center justify-center gap-1.5">
+                                  <span>STOK PBF</span>
+                                  {renderSortIcon('stok')}
+                                </div>
+                              </th>
                               <th className="p-2 text-center min-w-[90px]">STATUS HARGA</th>
                               <th className="p-2 text-center min-w-[90px]">TGL UPDATE</th>
                               <th className="p-2 text-center min-w-[120px]">AKSI</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-white/5">
-                            {drug.offers.map((offer) => {
+                            {displayOffers.map((offer) => {
                               const isLowest = offer.isLowest;
                               const hppRounded = Math.round(offer.hpp);
 
@@ -1002,27 +1107,81 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
               <thead className="bg-slate-950/80 backdrop-blur-xl text-slate-200 font-semibold sticky top-0 z-10 border-b border-white/10">
                 <tr>
                   <th className="p-3 text-center w-10">NO</th>
-                  <th className="p-3 min-w-[110px]">KODE SKU</th>
-                  <th className="p-3 min-w-[200px]">NAMA OBAT</th>
-                  <th className="p-3 min-w-[140px]">DISTRIBUTOR / PBF</th>
-                  <th className="p-3 text-center min-w-[90px]">STOK PBF</th>
-                  <th className="p-3 text-right min-w-[110px]">HNA SATUAN</th>
+                  <th
+                    onClick={() => handleSort('sku')}
+                    className="p-3 min-w-[110px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                    title="Klik untuk mengurutkan berdasarkan Kode SKU"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span>KODE SKU</span>
+                      {renderSortIcon('sku')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort('nama')}
+                    className="p-3 min-w-[200px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                    title="Klik untuk mengurutkan berdasarkan Nama Obat (A-Z / Z-A)"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className={sortField === 'nama' ? 'text-amber-300 font-bold' : ''}>NAMA OBAT</span>
+                      {renderSortIcon('nama')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort('pbf')}
+                    className="p-3 min-w-[140px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                    title="Klik untuk mengurutkan berdasarkan Distributor / PBF (A-Z / Z-A)"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className={sortField === 'pbf' ? 'text-amber-300 font-bold' : ''}>DISTRIBUTOR / PBF</span>
+                      {renderSortIcon('pbf')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort('stok')}
+                    className="p-3 text-center min-w-[90px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                    title="Klik untuk mengurutkan berdasarkan Stok PBF"
+                  >
+                    <div className="flex items-center justify-center gap-1.5">
+                      <span>STOK PBF</span>
+                      {renderSortIcon('stok')}
+                    </div>
+                  </th>
+                  <th
+                    onClick={() => handleSort('hna')}
+                    className="p-3 text-right min-w-[110px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                    title="Klik untuk mengurutkan berdasarkan HNA Satuan (Termurah / Termahal)"
+                  >
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span className={sortField === 'hna' ? 'text-amber-300 font-bold' : ''}>HNA SATUAN</span>
+                      {renderSortIcon('hna')}
+                    </div>
+                  </th>
                   <th className="p-3 text-center min-w-[80px]">DISKON (%)</th>
-                  <th className="p-3 text-right min-w-[125px]">HPP (+PPN 11%)</th>
+                  <th
+                    onClick={() => handleSort('hpp')}
+                    className="p-3 text-right min-w-[125px] cursor-pointer select-none group/th hover:bg-white/10 hover:text-white transition"
+                    title="Klik untuk mengurutkan berdasarkan HPP + PPN (Termurah / Termahal)"
+                  >
+                    <div className="flex items-center justify-end gap-1.5">
+                      <span className={sortField === 'hpp' ? 'text-amber-300 font-bold' : ''}>HPP (+PPN 11%)</span>
+                      {renderSortIcon('hpp')}
+                    </div>
+                  </th>
                   <th className="p-3 text-center min-w-[110px]">STATUS HARGA</th>
                   <th className="p-3 text-center min-w-[95px]">TGL UPDATE</th>
                   <th className="p-3 text-center min-w-[120px]">AKSI</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {filteredFlatOffers.length === 0 ? (
+                {sortedFlatOffers.length === 0 ? (
                   <tr>
                     <td colSpan={11} className="p-8 text-center text-slate-400 text-xs">
                       Tidak ada data penawaran harga PBF yang cocok. Klik "Unggah &amp; Baca PDF PBF" atau "Tambah Penawaran PBF".
                     </td>
                   </tr>
                 ) : (
-                  filteredFlatOffers.map((item, idx) => {
+                  sortedFlatOffers.map((item, idx) => {
                     const matched = findMatchingMasterItem(item, masterList);
                     const itemStock = item.stok ?? 0;
                     const drugGroup = groupedDrugs.find((g) => g.nama.toLowerCase() === item.nama.toLowerCase());
@@ -1132,7 +1291,7 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
             filteredGroupedPbfs.map((pbfGroup) => (
               <div
                 key={pbfGroup.pbfName}
-                className="bg-white/[0.04] backdrop-blur-2xl border border-white/10 hover:border-indigo-500/30 rounded-3xl p-5 shadow-xl transition space-y-3.5"
+                className="bg-slate-900/75 border border-white/10 hover:border-indigo-500/30 rounded-3xl p-5 shadow-lg transition-colors space-y-3.5"
               >
                 <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-3">
                   <div className="space-y-0.5">
@@ -1427,16 +1586,20 @@ export const PriceListView: React.FC<PriceListViewProps> = ({
       )}
 
       {/* AI Vision Scanner Modal (Kamera / Berkas) */}
-      <MedicineVisionScannerModal
-        isOpen={isScannerOpen}
-        onClose={() => setIsScannerOpen(false)}
-        targetContext="pricelist"
-        existingMasterList={masterList}
-        existingPriceList={priceList}
-        onApplyScannedData={handleApplyScannedPriceOffer}
-        onDirectSaveAndSync={handleDirectSaveScannedOffer}
-        onShowToast={onShowToast}
-      />
+      {isScannerOpen && (
+        <React.Suspense fallback={null}>
+          <MedicineVisionScannerModal
+            isOpen={isScannerOpen}
+            onClose={() => setIsScannerOpen(false)}
+            targetContext="pricelist"
+            existingMasterList={masterList}
+            existingPriceList={priceList}
+            onApplyScannedData={handleApplyScannedPriceOffer}
+            onDirectSaveAndSync={handleDirectSaveScannedOffer}
+            onShowToast={onShowToast}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 };

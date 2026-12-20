@@ -96,6 +96,13 @@ export const UnitsManagerModal: React.FC<UnitsManagerModalProps> = ({
     return mergedUnits.filter((u) => u.toLowerCase().includes(q));
   }, [mergedUnits, searchQuery]);
 
+  const [confirmDialog, setConfirmDialog] = useState<{
+    isOpen: boolean;
+    title: string;
+    message: string;
+    action: () => void;
+  } | null>(null);
+
   const handleAddNew = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newUnitInput.trim();
@@ -116,19 +123,33 @@ export const UnitsManagerModal: React.FC<UnitsManagerModalProps> = ({
   const handleDelete = (unit: string) => {
     const count = usageCounts.get(unit.toLowerCase()) || 0;
     if (count > 0) {
-      if (!window.confirm(`Satuan "${unit}" sedang digunakan oleh ${count} obat / transaksi. Apakah Anda yakin ingin menghapusnya dari daftar master satuan?`)) {
-        return;
-      }
+      setConfirmDialog({
+        isOpen: true,
+        title: 'Hapus Satuan Terpakai',
+        message: `Satuan "${unit}" sedang digunakan oleh ${count} obat / transaksi. Apakah Anda yakin ingin menghapusnya dari daftar master satuan?`,
+        action: () => {
+          onDeleteUnit(unit);
+          showToast(`Satuan "${unit}" dihapus dari daftar master satuan.`, 'info');
+          setConfirmDialog(null);
+        },
+      });
+      return;
     }
     onDeleteUnit(unit);
     showToast(`Satuan "${unit}" dihapus dari daftar master satuan.`, 'info');
   };
 
   const handleReset = () => {
-    if (window.confirm('Pulihkan daftar satuan ke standar farmasi Indonesia (Box, Botol, Strip, Tablet, dll)? Satuan kustom akan direset.')) {
-      onResetUnits();
-      showToast('Daftar satuan berhasil dipulihkan ke standar farmasi!', 'success');
-    }
+    setConfirmDialog({
+      isOpen: true,
+      title: 'Reset Daftar Satuan',
+      message: 'Pulihkan daftar satuan ke standar farmasi Indonesia (Box, Botol, Strip, Tablet, dll)? Satuan kustom akan direset.',
+      action: () => {
+        onResetUnits();
+        showToast('Daftar satuan berhasil dipulihkan ke standar farmasi!', 'success');
+        setConfirmDialog(null);
+      },
+    });
   };
 
   if (!isOpen) return null;
@@ -272,6 +293,35 @@ export const UnitsManagerModal: React.FC<UnitsManagerModalProps> = ({
             Tutup
           </button>
         </div>
+
+        {/* In-app Confirmation Dialog */}
+        {confirmDialog && confirmDialog.isOpen && (
+          <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
+            <div className="bg-slate-900 border border-slate-700/80 rounded-2xl max-w-sm w-full p-5 shadow-2xl text-center space-y-4">
+              <div className="w-12 h-12 bg-amber-500/20 text-amber-400 rounded-full flex items-center justify-center mx-auto">
+                <AlertCircle className="w-6 h-6" />
+              </div>
+              <h4 className="font-bold text-base text-white">{confirmDialog.title}</h4>
+              <p className="text-xs text-slate-300 leading-relaxed">{confirmDialog.message}</p>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDialog(null)}
+                  className="flex-1 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-semibold transition cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmDialog.action}
+                  className="flex-1 px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-semibold transition cursor-pointer"
+                >
+                  Ya, Lanjutkan
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

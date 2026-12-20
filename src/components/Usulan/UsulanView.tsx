@@ -32,12 +32,22 @@ import {
   History as HistoryIcon,
   CheckCircle2,
   AlertCircle,
+  ArrowUp,
+  ChevronDown,
+  ScanLine,
+  Upload,
+  Save,
+  ClipboardPaste,
 } from 'lucide-react';
+import { ScrollToTopButton } from '../Common/ScrollToTopButton';
+import { QuickActionSpeedDial } from '../Common/QuickActionSpeedDial';
 import { AppStateData, DrugCalculationRow, DrugCategory, MasterDrugItem, PharmacyProfile, PriceOfferItem, PurchaseHistoryItem, SupplierItem } from '../../types';
 import { generateSKU } from '../../utils/db';
-import { findBestPriceForDrug, calculateDrugSimilarity, findLastPurchaseInfo, getEffectiveHistoryInfo, LastPurchaseOption } from '../../utils/bestPriceHelper';
+import { findBestPriceForDrug, findLastPurchaseInfo, getEffectiveHistoryInfo, getLocalIsoDateString, LastPurchaseOption } from '../../utils/bestPriceHelper';
+import { parseFlexiblePrice, formatPriceForInput } from '../../utils/numberParser';
 import { PbfAutocompleteInput } from '../Common/PbfAutocompleteInput';
 import { SatuanAutocompleteInput } from '../Common/SatuanAutocompleteInput';
+import { UsulanDraftSnapshot } from '../../utils/draftUsulanHelper';
 
 interface UsulanViewProps {
   category: DrugCategory;
@@ -58,6 +68,7 @@ interface UsulanViewProps {
   onAutoRegisterPbf?: (pbfName: string) => void;
   onOpenUnitsManager?: () => void;
   onApplyAllBestPrices?: () => void;
+  onSyncDatesFromHistory?: () => void;
   onUpdateRow?: (id: string, field: keyof DrugCalculationRow, value: any) => void;
   onAddRow?: () => void;
   onRemoveRow?: (id: string) => void;
@@ -72,6 +83,13 @@ interface UsulanViewProps {
   isAutosaving?: boolean;
   onRecoverSession?: () => void;
   hasSessionDraft?: boolean;
+  onOpenCategoryMenu?: () => void;
+  onOpenScanDownloadModal?: () => void;
+  onDirectUploadDraft?: (file: File) => Promise<void>;
+  onSaveDraftSnapshot?: () => void;
+  onExportDraftJson?: () => void;
+  savedDrafts?: UsulanDraftSnapshot[];
+  onRestoreDraftSnapshot?: (draft: UsulanDraftSnapshot) => void;
 }
 
 export const UsulanView: React.FC<UsulanViewProps> = ({
@@ -93,6 +111,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
   onAutoRegisterPbf,
   onOpenUnitsManager,
   onApplyAllBestPrices,
+  onSyncDatesFromHistory,
   onUpdateRow,
   onAddRow,
   onRemoveRow,
@@ -107,11 +126,22 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
   isAutosaving,
   onRecoverSession,
   hasSessionDraft,
+  onOpenCategoryMenu,
+  onOpenScanDownloadModal,
+  onDirectUploadDraft,
+  onSaveDraftSnapshot,
+  onExportDraftJson,
+  savedDrafts = [],
+  onRestoreDraftSnapshot,
 }) => {
   const printRef = useRef<HTMLDivElement>(null);
+  const directDraftInputRef = useRef<HTMLInputElement>(null);
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>('portrait');
   const [isManualEditMode, setIsManualEditMode] = useState<boolean>(false);
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
+  const [isUploadingDraft, setIsUploadingDraft] = useState<boolean>(false);
+  const [isDraftDragging, setIsDraftDragging] = useState<boolean>(false);
+  const [draftUploadError, setDraftUploadError] = useState<string | null>(null);
 
   // Modal State for inspecting / choosing / manually editing purchase history (Riwayat, Master, Pricelist, or Manual)
   const [selectedHistoryRow, setSelectedHistoryRow] = useState<DrugCalculationRow | null>(null);
@@ -124,6 +154,44 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
     ? rows
     : rows.filter((r) => r.nama && (r.beli > 0 || r.minta > 0));
 
+  const handleTriggerDirectDraftUpload = async (file: File) => {
+    if (!onDirectUploadDraft) return;
+    setDraftUploadError(null);
+    setIsUploadingDraft(true);
+    try {
+      await onDirectUploadDraft(file);
+    } catch (err: any) {
+      setDraftUploadError(err?.message || 'Gagal membaca file draft. Pastikan format PNG, PDF, Excel, atau Draft JSON valid.');
+    } finally {
+      setIsUploadingDraft(false);
+    }
+  };
+
+  // Support Ctrl+V screenshot paste directly when Usulan list is empty
+  useEffect(() => {
+    if (validRows.length > 0 || !onDirectUploadDraft) return;
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith('image/')) {
+          const blob = items[i].getAsFile();
+          if (blob) {
+            e.preventDefault();
+            const ext = items[i].type.split('/')[1] || 'png';
+            const pastedFile = new File([blob], `draft_usulan_${Date.now()}.${ext}`, { type: items[i].type });
+            handleTriggerDirectDraftUpload(pastedFile);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [validRows.length, onDirectUploadDraft]);
+
   // Inline edit state for PBF Tujuan Order directly on document header card
   const [isEditingHeaderPbf, setIsEditingHeaderPbf] = useState<boolean>(false);
 
@@ -132,8 +200,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
     const counts: Record<string, number> = {};
     validRows.forEach((r) => {
       const last = findLastPurchaseInfo(r, history, masterList, priceList);
-      const rowPbf = (r.pbfTerakhir && r.pbfTerakhir !== '-' ? r.pbfTerakhir : '') ||
-                     (r.pbf && r.pbf !== '-' ? r.pbf : '') ||
+      const rowPbf = (r.pbf && r.pbf !== '-' ? r.pbf : '') ||
                      (last.pbf && last.pbf !== '-' ? last.pbf : '');
       const trimmed = rowPbf.trim();
       if (trimmed && trimmed !== '-') {
@@ -159,21 +226,40 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
     const eff = getEffectiveHistoryInfo(row, history, masterList, priceList);
 
     setSelectedHistoryRow(row);
-    setManualHistoryHargaInput(eff.isHistHargaEmpty || eff.effectiveHistHarga <= 0 ? '' : String(eff.effectiveHistHarga));
+    setManualHistoryHargaInput(
+      eff.isHistHargaEmpty || eff.effectiveHistHarga <= 0
+        ? ''
+        : formatPriceForInput(eff.effectiveHistHarga, false)
+    );
     setManualTanggalInput(eff.isTglEmpty || eff.effectiveTglBeli === '-' ? '' : eff.effectiveTglBeli);
     setManualPbfInput(eff.isPbfEmpty || eff.effectivePbfTerakhir === '-' ? '' : eff.effectivePbfTerakhir);
   };
 
-  // Count available best-price optimizations across rows
-  let betterPriceCount = 0;
-  if (priceList.length > 0) {
+  // Memoize best-price count and effective history metadata per row
+  const betterPriceCount = useMemo(() => {
+    if (priceList.length === 0) return 0;
+    let count = 0;
     rows.forEach((r) => {
       if (r.nama && r.nama.trim().length > 1) {
-        const best = findBestPriceForDrug(r.nama, priceList, r.hna, r.diskonPct, r.pbf);
-        if (best) betterPriceCount++;
+        const best = findBestPriceForDrug(r.nama, priceList, r.hna, r.diskonPct, r.pbf, {
+          sku: r.sku,
+          satuan: r.satuan,
+          kemasan: r.kemasan,
+          bentukSediaan: r.bentukSediaan,
+        });
+        if (best) count++;
       }
     });
-  }
+    return count;
+  }, [rows, priceList]);
+
+  const rowHistoryMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getEffectiveHistoryInfo>>();
+    validRows.forEach((r) => {
+      map.set(r.id, getEffectiveHistoryInfo(r, history, masterList, priceList));
+    });
+    return map;
+  }, [validRows, history, masterList, priceList]);
 
   // Helper to format currency with two decimal places (e.g. 147.630,00)
   const formatPrice2Dec = (val: number | undefined | null): string => {
@@ -274,17 +360,20 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
   const effectivePhone = activePharmacy?.telepon || settings.teleponApotek || '-';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-24 sm:pb-6">
       {/* Dynamic print orientation styles */}
       <style>{`
         @media print {
           @page {
             size: ${orientation};
-            margin: 8mm;
+            margin: 10mm;
           }
-          body {
-            background: white !important;
-            color: black !important;
+          html, body {
+            background: #ffffff !important;
+            background-image: none !important;
+            color: #0f172a !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
           }
           .no-print {
             display: none !important;
@@ -296,8 +385,10 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
             box-shadow: none !important;
             border: none !important;
             padding: 0 !important;
+            margin: 0 !important;
             max-width: 100% !important;
             width: 100% !important;
+            background: #ffffff !important;
           }
           table {
             width: 100% !important;
@@ -343,6 +434,65 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
 
         {/* Right: Manual Edit Switcher & Row Actions */}
         <div className="flex items-center gap-2 flex-wrap">
+          {onDirectUploadDraft && (
+            <>
+              <input
+                ref={directDraftInputRef}
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.pdf,.xlsx,.xls,.csv,.json,image/*,application/pdf,application/json"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    handleTriggerDirectDraftUpload(file);
+                  }
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+              <button
+                id="usulan-upload-draft-btn"
+                type="button"
+                disabled={isUploadingDraft}
+                onClick={() => directDraftInputRef.current?.click()}
+                className="px-3.5 py-1.5 bg-emerald-600/25 hover:bg-emerald-600/40 disabled:opacity-50 text-emerald-200 border border-emerald-400/40 text-xs font-bold rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                title="Upload langsung file draft / hasil download (PNG, JPG, PDF, Excel, Draft JSON) dan isi otomatis ke list usulan"
+              >
+                {isUploadingDraft ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-300" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5 text-emerald-300" />
+                )}
+                <span>{isUploadingDraft ? 'Memproses Draft...' : 'Upload Draft (Auto-Isi)'}</span>
+              </button>
+            </>
+          )}
+
+          {onSaveDraftSnapshot && validRows.length > 0 && (
+            <button
+              id="usulan-save-draft-btn"
+              type="button"
+              onClick={onSaveDraftSnapshot}
+              className="px-3 py-1.5 bg-white/5 hover:bg-white/15 text-slate-200 border border-white/15 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+              title="Simpan daftar usulan saat ini ke Draft Tersimpan lokal agar mudah dipulihkan kapan saja"
+            >
+              <Save className="w-3.5 h-3.5 text-teal-300" />
+              <span>Simpan Draft</span>
+            </button>
+          )}
+
+          {onOpenScanDownloadModal && (
+            <button
+              id="usulan-scan-download-btn"
+              type="button"
+              onClick={onOpenScanDownloadModal}
+              className="px-3.5 py-1.5 bg-teal-600/25 hover:bg-teal-600/40 text-teal-200 border border-teal-400/35 text-xs font-bold rounded-xl flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+              title="Pindai ulang dengan pratinjau/edit atau pulihkan dari daftar Draft Tersimpan"
+            >
+              <ScanLine className="w-3.5 h-3.5 text-teal-300" />
+              <span>Scan &amp; Draft Tersimpan</span>
+            </button>
+          )}
+
           {onApplyAllBestPrices && (
             <button
               id="usulan-auto-best-price-btn"
@@ -357,6 +507,20 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                   {betterPriceCount} Lebih Murah
                 </span>
               )}
+            </button>
+          )}
+
+          {/* Sync Tanggal Riwayat to Usulan SP */}
+          {onSyncDatesFromHistory && (
+            <button
+              id="usulan-sync-dates-btn"
+              type="button"
+              onClick={onSyncDatesFromHistory}
+              className="px-3.5 py-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-400/30 text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+              title="Sinkronkan tanggal beli dari data riwayat pembelian ke seluruh baris usulan obat yang cocok"
+            >
+              <Calendar className="w-3.5 h-3.5 text-sky-400" />
+              <span>Sync Tanggal Riwayat</span>
             </button>
           )}
 
@@ -550,47 +714,76 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
       <div
         id="printable-usulan-document"
         ref={printRef}
-        className={`bg-white text-slate-800 rounded-2xl shadow-2xl p-5 sm:p-7 border border-slate-200 space-y-5 transition-all mx-auto ${
-          orientation === 'portrait' ? 'max-w-4xl' : 'w-full'
+        className={`bg-white text-slate-800 rounded-2xl shadow-2xl p-5 sm:p-8 border border-slate-200 space-y-5 transition-all mx-auto ${
+          orientation === 'portrait' ? 'max-w-5xl' : 'w-full'
         }`}
       >
         {/* Document Letterhead / Kop Surat */}
-        <div className="border-b-2 border-slate-800 pb-4 flex flex-col md:flex-row justify-between items-stretch md:items-center gap-4">
-          {/* Kolom Kiri: Profil Sarana Apotek */}
-          <div className="space-y-1 flex-1 min-w-[220px]">
-            <div className="flex items-center gap-2">
-              <span className="bg-teal-700 text-white text-[11px] px-3 py-0.5 rounded-full font-bold uppercase tracking-wider">
-                USULAN PENGADAAN &bull; {category}
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-3">
+            {onOpenCategoryMenu ? (
+              <button
+                type="button"
+                onClick={onOpenCategoryMenu}
+                title="Buka Menu Bertingkat Kategori SP (Reguler, Prekursor, OOT)"
+                className="bg-teal-700 hover:bg-teal-800 text-white text-[11px] px-3.5 py-1 rounded-full font-bold uppercase tracking-wider inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <span>USULAN PENGADAAN &bull; {category.toUpperCase()}</span>
+                <ChevronDown className="w-3 h-3 no-print" />
+              </button>
+            ) : (
+              <span className="bg-teal-700 text-white text-[11px] px-3.5 py-1 rounded-full font-bold uppercase tracking-wider">
+                USULAN PENGADAAN &bull; {category.toUpperCase()}
               </span>
-              <span className="text-slate-400 text-xs font-mono">DOKUMEN RESMI PENGADAAN</span>
-            </div>
-            <h2 className="text-xl sm:text-2xl font-black tracking-tight text-slate-900 uppercase">
-              {effectivePharmacyName}
-            </h2>
-            <p className="text-xs text-slate-600 font-medium">{effectiveAddress}</p>
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 font-mono">
-              <span>SIPA: {effectiveSipa}</span>
-              <span>&bull;</span>
-              <span>Apoteker: {effectivePharmacist}</span>
-              {effectivePhone && effectivePhone !== '-' && (
-                <>
-                  <span>&bull;</span>
-                  <span>Telp: {effectivePhone}</span>
-                </>
-              )}
-            </div>
+            )}
+            <span className="text-slate-500 text-xs font-semibold uppercase tracking-wide">
+              DOKUMEN RESMI PENGADAAN
+            </span>
           </div>
 
-          {/* Kolom Tengah: PBF TUJUAN ORDER (BERADA DI TENGAH AGAR LANGSUNG TERLIHAT & MEMANFAATKAN TEMPAT KOSONG) */}
-          <div className="flex-1 max-w-sm mx-auto w-full bg-teal-50/95 border-2 border-teal-600/40 rounded-xl p-3 text-center shadow-xs flex flex-col items-center justify-center relative group/pbfbox">
-            <div className="flex items-center justify-center gap-1.5 text-teal-800 text-[11px] font-bold uppercase tracking-wider mb-0.5">
-              <Truck className="w-4 h-4 text-teal-600 shrink-0" />
-              <span>PBF TUJUAN ORDER</span>
-              <span className="text-[9px] text-teal-600/80 font-normal no-print">(DISTRIBUTOR)</span>
+          <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 pt-1">
+            {effectivePharmacyName}
+          </h2>
+          <p className="text-xs sm:text-[13px] text-slate-700 font-medium">{effectiveAddress}</p>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-slate-500">
+            <span>SIPA: {effectiveSipa}</span>
+            <span>&bull;</span>
+            <span>Apoteker: {effectivePharmacist}</span>
+            {effectivePhone && effectivePhone !== '-' && (
+              <>
+                <span>&bull;</span>
+                <span>Telp: {effectivePhone}</span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Unified Meta Info Card */}
+        <div className="bg-slate-50/90 border border-slate-200 rounded-xl p-4 sm:px-5 sm:py-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
+          {/* Left: Document Meta */}
+          <div className="space-y-1 text-xs text-slate-700 flex-1 min-w-[220px]">
+            <p>
+              Tanggal Dokumen: <span className="font-medium text-slate-800">{today}</span>
+            </p>
+            <p>
+              Kategori: <span className="font-medium uppercase text-slate-800">{category}</span>
+              <span className="mx-1.5 text-slate-400">&bull;</span>
+              Format: <span className="text-slate-800">{orientation === 'portrait' ? 'Portrait (A4 Standar)' : 'Landscape (A4 Lebar)'}</span>
+            </p>
+            <p className="text-slate-500 text-[11.5px]">
+              Status: Dokumen Pengadaan Tersimpan
+            </p>
+          </div>
+
+          {/* Center: PBF TUJUAN ORDER */}
+          <div className="flex-1 max-w-sm mx-auto w-full bg-white border-[1.5px] border-teal-700 rounded-lg px-4 py-2.5 text-center flex flex-col items-center justify-center relative group/pbfbox">
+            <div className="flex items-center justify-center gap-1.5 text-teal-700 text-[11px] font-bold uppercase tracking-wider">
+              <Truck className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span>PBF TUJUAN ORDER (DISTRIBUTOR)</span>
             </div>
 
             {isEditingHeaderPbf ? (
-              <div className="w-full space-y-2 mt-1 no-print">
+              <div className="w-full space-y-2 mt-1.5 no-print">
                 <PbfAutocompleteInput
                   value={targetPbf === '-' ? '' : (targetPbf || '')}
                   onChange={(val) => onUpdateTargetPbf?.(val.trim() === '' ? '-' : val)}
@@ -631,21 +824,21 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
               </div>
             ) : (
               <>
-                <div className="text-base sm:text-lg font-black text-teal-950 tracking-tight leading-tight uppercase px-1">
+                <div className="text-sm sm:text-[15px] font-extrabold text-slate-900 tracking-tight leading-snug uppercase mt-0.5 px-1">
                   {!targetPbf || targetPbf.trim() === '' || targetPbf.trim() === '-' ? '-' : targetPbf.toUpperCase()}
                 </div>
-                <span className="text-[10px] text-teal-700 font-medium mt-0.5">
+                <span className="text-[10.5px] text-teal-700 font-medium mt-0.5">
                   {!targetPbf || targetPbf.trim() === '' || targetPbf.trim() === '-'
-                    ? 'Pemesanan didistribusikan per baris PBF (Tanpa PBF Khusus)'
-                    : 'Distributor Resmi Terpilih untuk Pengadaan Ini'}
+                    ? 'Pemesanan didistribusikan per baris PBF'
+                    : 'Distributor Terpilih untuk Pengadaan Ini'}
                 </span>
 
                 {/* Quick Interactive Edit Triggers (no-print) */}
-                <div className="absolute top-1.5 right-1.5 flex items-center gap-1 opacity-0 group-hover/pbfbox:opacity-100 transition no-print">
+                <div className="absolute top-1 right-1 flex items-center gap-1 opacity-0 group-hover/pbfbox:opacity-100 transition no-print">
                   <button
                     type="button"
                     onClick={() => setIsEditingHeaderPbf(true)}
-                    className="p-1 rounded-md bg-white/90 hover:bg-white text-teal-800 hover:text-teal-900 shadow-xs border border-teal-300 text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
+                    className="p-1 rounded-md bg-white/95 hover:bg-slate-50 text-teal-800 shadow-xs border border-teal-300 text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
                     title="Edit nama PBF manual"
                   >
                     <Edit3 className="w-3 h-3" />
@@ -655,7 +848,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                     <button
                       type="button"
                       onClick={() => onUpdateTargetPbf?.(dominantPbfInfo.pbf)}
-                      className="p-1 rounded-md bg-teal-100/90 hover:bg-teal-200 text-teal-800 shadow-xs border border-teal-300 text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
+                      className="p-1 rounded-md bg-teal-50 hover:bg-teal-100 text-teal-800 shadow-xs border border-teal-300 text-[10px] font-bold flex items-center gap-0.5 cursor-pointer"
                       title={`Set otomatis: ${dominantPbfInfo.pbf}`}
                     >
                       <Sparkles className="w-3 h-3 text-amber-500" />
@@ -678,52 +871,176 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
             )}
           </div>
 
-          {/* Kolom Kanan: Tanggal Dokumen & Format */}
-          <div className="text-right text-xs bg-slate-50 p-3 rounded-xl border border-slate-200 shrink-0 min-w-[190px]">
-            <p className="text-slate-500 font-medium">Tanggal Pembuatan Dokumen:</p>
-            <p className="font-bold text-slate-900">{today}</p>
-            <p className="text-[11px] text-teal-700 font-bold mt-1 uppercase">Kategori: {category}</p>
-            <p className="text-[10px] text-slate-400 font-mono mt-0.5">
-              Format: {orientation === 'portrait' ? 'Portrait (A4)' : 'Landscape (A4 Lebar)'}
+          {/* Right: Total Usulan & Verification */}
+          <div className="text-left md:text-right flex-1 min-w-[170px] space-y-1">
+            <p className="text-sm font-bold text-teal-700">
+              Total Usulan: {validRows.length} Item
+            </p>
+            <p className="text-[11.5px] text-slate-500">
+              Telah Diverifikasi Apoteker
             </p>
           </div>
         </div>
 
-        {/* Table of Requisitions */}
-        <div className="overflow-x-auto">
+        {/* Table of Requisitions (Rounded Container, Clean Horizontal Dividers) */}
+        <div className="overflow-x-auto rounded-lg border border-slate-300">
           <table className="w-full text-xs text-left border-collapse">
-            <thead className="bg-teal-900 text-white font-bold">
+            <thead className="bg-teal-700 text-white font-bold text-[10.5px] uppercase tracking-wide">
               <tr>
-                <th className="p-2 text-center w-8 border border-teal-800">NO</th>
-                <th className="p-2 min-w-[90px] border border-teal-800">SKU</th>
-                <th className="p-2 min-w-[170px] border border-teal-800">NAMA OBAT</th>
-                <th className="p-2 min-w-[95px] border border-teal-800">PABRIK</th>
-                <th className="p-2 min-w-[105px] border border-teal-800" title="Satuan Kemasan (Box, Strip, Botol, Vial, Ampul, dsb)">
-                  SATUAN
+                <th className="py-2.5 px-2.5 text-center w-9">NO</th>
+                <th className="py-2.5 px-2.5 min-w-[118px] whitespace-nowrap">SKU</th>
+                <th className="py-2.5 px-2.5 min-w-[155px]">NAMA OBAT</th>
+                <th className="py-2.5 px-2.5 min-w-[85px]">PABRIK</th>
+                <th className="py-2.5 px-2.5 min-w-[80px]" title="Satuan Kemasan (Box, Strip, Botol, Vial, Ampul, dsb)">
+                  KEMASAN
                 </th>
-                <th className="p-2 text-right min-w-[100px] border border-teal-800">HIST. HARGA</th>
-                <th className="p-2 text-center min-w-[90px] border border-teal-800">TGL BELI</th>
-                <th className="p-2 min-w-[140px] border border-teal-800" title="PBF Terakhir Beli dicari otomatis dari Riwayat Pembelian, Master Obat, atau Pricelist">
-                  PBF TERAKHIR BELI
+                <th className="py-2.5 px-2.5 text-right min-w-[95px]">HIST. HARGA</th>
+                <th className="py-2.5 px-2.5 text-center min-w-[82px]">TGL BELI</th>
+                <th className="py-2.5 px-2.5 min-w-[115px]" title="PBF Terakhir Beli dicari otomatis dari Riwayat Pembelian, Master Obat, atau Pricelist">
+                  PBF TERAKHIR
                 </th>
-                <th className="p-2 text-right min-w-[125px] border border-teal-800">HARGA JADI</th>
-                <th className="p-2 text-center min-w-[70px] border border-teal-800">STOK</th>
-                <th className="p-2 text-center min-w-[65px] border border-teal-800">PESAN</th>
-                <th className="p-2 text-right min-w-[125px] border border-teal-800">SUB TOTAL</th>
+                <th className="py-2.5 px-2.5 text-right min-w-[105px]">HARGA JADI</th>
+                <th className="py-2.5 px-2 text-center min-w-[56px]">STOK</th>
+                <th className="py-2.5 px-2 text-center min-w-[60px]">PESAN</th>
+                <th className="py-2.5 px-2.5 text-right min-w-[115px]">TOTAL</th>
                 {(isManualEditMode || editingRowId) && (
-                  <th className="p-2 text-center w-14 border border-teal-800 no-print">AKSI</th>
+                  <th className="py-2.5 px-2 text-center w-14 no-print">AKSI</th>
                 )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {validRows.length === 0 ? (
                 <tr>
-                  <td colSpan={isManualEditMode || editingRowId ? 13 : 12} className="p-8 text-center text-slate-400 italic">
-                    Belum ada obat dengan kuantitas Pesan &gt; 0 pada kategori {category.toUpperCase()}.
-                    <br />
-                    <span className="text-xs font-normal text-slate-500">
-                      Buka tab Perhitungan Obat atau aktifkan "Edit Manual" untuk menginput data secara langsung.
-                    </span>
+                  <td colSpan={isManualEditMode || editingRowId ? 13 : 12} className="p-6 text-center text-slate-500">
+                    <div className="space-y-3">
+                      <div className="text-sm font-medium text-slate-500 italic">
+                        Belum ada obat dengan kuantitas Pesan &gt; 0 pada kategori {category.toUpperCase()}.
+                      </div>
+
+                      {/* Interactive Upload Draft Panel (Hidden in Print) */}
+                      {onDirectUploadDraft && (
+                        <div className="no-print max-w-2xl mx-auto text-left space-y-3 pt-2">
+                          <div
+                            onDragOver={(e) => {
+                              e.preventDefault();
+                              setIsDraftDragging(true);
+                            }}
+                            onDragLeave={() => setIsDraftDragging(false)}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setIsDraftDragging(false);
+                              const file = e.dataTransfer.files?.[0];
+                              if (file && !isUploadingDraft) {
+                                handleTriggerDirectDraftUpload(file);
+                              }
+                            }}
+                            onClick={() => !isUploadingDraft && directDraftInputRef.current?.click()}
+                            className={`border border-dashed rounded-xl p-5 text-center transition cursor-pointer space-y-2.5 ${
+                              isDraftDragging
+                                ? 'border-teal-600 bg-teal-50'
+                                : 'border-teal-300 bg-teal-50/40 hover:bg-teal-50/80'
+                            }`}
+                          >
+                            {isUploadingDraft ? (
+                              <div className="py-4 flex flex-col items-center gap-2 text-teal-800">
+                                <RefreshCw className="w-6 h-6 animate-spin text-teal-700" />
+                                <p className="text-xs font-bold">
+                                  Sedang memindai draft &amp; mengisi otomatis ke list usulan...
+                                </p>
+                              </div>
+                            ) : (
+                              <>
+                                <div className="w-10 h-10 rounded-xl bg-teal-100 text-teal-800 flex items-center justify-center mx-auto">
+                                  <Upload className="w-5 h-5" />
+                                </div>
+                                <div>
+                                  <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                                    List Usulan Kosong / Terhapus? Upload Draft untuk Auto-Isi
+                                  </h4>
+                                  <p className="text-[11px] text-slate-600 mt-0.5">
+                                    Tarik atau pilih file hasil download (PNG/JPG, PDF, Excel, Draft JSON) atau tempel screenshot dengan{' '}
+                                    <span className="font-mono font-semibold text-slate-800">Ctrl+V</span> &mdash; daftar langsung terisi otomatis.
+                                  </p>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      directDraftInputRef.current?.click();
+                                    }}
+                                    className="min-h-[40px] px-4 py-1.5 bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Upload className="w-3.5 h-3.5" />
+                                    <span>Upload Draft &amp; Isi Otomatis</span>
+                                  </button>
+                                  {onOpenScanDownloadModal && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onOpenScanDownloadModal();
+                                      }}
+                                      className="min-h-[40px] px-3.5 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-semibold rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <ScanLine className="w-3.5 h-3.5 text-teal-700" />
+                                      <span>Pratinjau / Pilih Draft</span>
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5 pt-0.5">
+                                  <ClipboardPaste className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>Atau aktifkan &ldquo;Edit Manual&rdquo; / isi dari tab Perhitungan Obat</span>
+                                </div>
+                              </>
+                            )}
+                          </div>
+
+                          {draftUploadError && (
+                            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
+                              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                              <span>{draftUploadError}</span>
+                            </div>
+                          )}
+
+                          {/* 1-Click Quick Restore from Saved / Pre-Reset Drafts */}
+                          {savedDrafts.length > 0 && onRestoreDraftSnapshot && (
+                            <div className="border border-slate-200 rounded-xl bg-slate-50/70 p-3 space-y-2">
+                              <div className="flex items-center justify-between text-[11px] font-bold text-slate-700">
+                                <span className="flex items-center gap-1.5">
+                                  <HistoryIcon className="w-3.5 h-3.5 text-teal-700" />
+                                  Pulihkan Cepat dari Draft Tersimpan ({savedDrafts.length})
+                                </span>
+                                <span className="font-normal text-slate-500">Klik untuk langsung isi ulang</span>
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                {savedDrafts.slice(0, 4).map((draft) => (
+                                  <button
+                                    key={draft.id}
+                                    type="button"
+                                    onClick={() => onRestoreDraftSnapshot(draft)}
+                                    className="p-2.5 rounded-lg bg-white hover:bg-teal-50 border border-slate-200 hover:border-teal-400 text-left transition flex items-center justify-between gap-2 cursor-pointer"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-bold text-slate-800 truncate">
+                                        {draft.title}
+                                      </div>
+                                      <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                                        {draft.itemCount} item &middot; Rp {formatPrice2Dec(draft.totalEstimasi)}
+                                      </div>
+                                    </div>
+                                    <span className="text-[11px] font-bold text-teal-700 shrink-0">
+                                      Pulihkan
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ) : (
@@ -734,6 +1051,8 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                   const hargaJadi = r.hargaJadi && r.hargaJadi > 0 ? r.hargaJadi : (isPpn ? nettoHna * 1.11 : nettoHna);
                   const subtotal = hargaJadi * (r.beli || 0);
                   const isRowEditing = isManualEditMode || editingRowId === r.id;
+                  const histInfo =
+                    rowHistoryMap.get(r.id) || getEffectiveHistoryInfo(r, history, masterList, priceList);
                   const {
                     effectiveHistHarga,
                     effectiveTglBeli,
@@ -743,24 +1062,42 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                     isTglEmpty,
                     isPbfEmpty,
                     lastPurchase,
-                  } = getEffectiveHistoryInfo(r, history, masterList, priceList);
+                  } = histInfo;
 
                   return (
-                    <tr key={r.id} className="hover:bg-slate-50/80 transition">
+                    <tr
+                      key={r.id}
+                      onClick={() => {
+                        if (!isRowEditing) {
+                          setEditingRowId(r.id);
+                        }
+                      }}
+                      title={!isRowEditing ? 'Klik bagian mana saja pada baris ini untuk mengedit semua kolom' : undefined}
+                      className={`transition ${
+                        isRowEditing
+                          ? 'bg-teal-50/60 ring-1 ring-inset ring-teal-500/40'
+                          : 'even:bg-slate-50/70 hover:bg-teal-50/40 cursor-pointer'
+                      }`}
+                    >
                       {/* NO */}
-                      <td className="p-2 text-center font-bold text-slate-600 border border-slate-200 font-mono">
-                        {idx + 1}
+                      <td className="py-2.5 px-2.5 text-center text-slate-500">
+                        <div className="flex items-center justify-center gap-1">
+                          <span>{idx + 1}</span>
+                          {!isRowEditing && (
+                            <Edit3 className="w-2.5 h-2.5 text-teal-600/60 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 no-print" />
+                          )}
+                        </div>
                       </td>
 
                       {/* SKU */}
-                      <td className="p-1.5 font-mono font-bold text-teal-800 text-[11px] border border-slate-200">
+                      <td className="py-2.5 px-2.5 text-teal-700 text-[11.5px] whitespace-nowrap font-mono">
                         {isRowEditing ? (
                           <input
                             type="text"
                             value={r.sku || ''}
                             onChange={(e) => onUpdateRow?.(r.id, 'sku', e.target.value)}
                             placeholder="SKU"
-                            className="w-full bg-slate-50 border border-slate-300 rounded px-1.5 py-1 text-[11px] font-mono focus:bg-white focus:border-teal-600 focus:outline-none"
+                            className="w-full min-w-[112px] bg-slate-50 border border-slate-300 rounded px-1.5 py-1 text-[11px] font-mono focus:bg-white focus:border-teal-600 focus:outline-none"
                           />
                         ) : (
                           r.sku || '-'
@@ -768,7 +1105,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                       </td>
 
                       {/* NAMA OBAT */}
-                      <td className="p-1.5 font-bold text-slate-900 border border-slate-200">
+                      <td className="py-2.5 px-2.5 font-bold text-slate-900">
                         {isRowEditing ? (
                           <input
                             type="text"
@@ -781,7 +1118,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span>{r.nama || '-'}</span>
                             {r.bentukSediaan && (
-                              <span className="text-[10px] px-1.5 py-0.2 rounded font-semibold bg-teal-50 text-teal-800 border border-teal-200 print:border-slate-400 print:text-black">
+                              <span className="text-[10px] px-1.5 py-0.2 rounded font-semibold bg-teal-50 text-teal-800 border border-teal-200 no-print">
                                 {r.bentukSediaan}
                               </span>
                             )}
@@ -790,7 +1127,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                       </td>
 
                       {/* PABRIK */}
-                      <td className="p-1.5 text-slate-600 border border-slate-200">
+                      <td className="py-2.5 px-2.5 text-slate-700">
                         {isRowEditing ? (
                           <input
                             type="text"
@@ -805,13 +1142,15 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                       </td>
 
                       {/* SATUAN / KEMASAN (WITH AUTOSEARCH & RECOMMENDATIONS) */}
-                      <td className="p-1.5 text-slate-600 border border-slate-200">
+                      <td className="py-2.5 px-2.5 text-slate-700">
                         {isRowEditing ? (
                           <SatuanAutocompleteInput
                             value={r.satuan || r.kemasan || ''}
                             onChange={(val) => {
-                              onUpdateRow?.(r.id, 'satuan', val);
-                              onUpdateRow?.(r.id, 'kemasan', val);
+                              (onUpdateRow as any)?.(r.id, {
+                                satuan: val,
+                                kemasan: val,
+                              });
                             }}
                             onSaveUnit={onSaveUnit}
                             unitsList={unitsList}
@@ -822,7 +1161,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         ) : (
                           <div
                             onClick={() => setEditingRowId(r.id)}
-                            className="cursor-pointer hover:text-teal-700 font-medium truncate"
+                            className="cursor-pointer hover:text-teal-700 truncate"
                             title="Klik untuk ubah Satuan / Kemasan"
                           >
                             {r.satuan || r.kemasan || '-'}
@@ -831,19 +1170,20 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                       </td>
 
                       {/* HISTORY HARGA */}
-                      <td className="p-1.5 text-right font-mono text-slate-600 border border-slate-200">
+                      <td className="py-2.5 px-2.5 text-right font-mono text-slate-600">
                         {isRowEditing ? (
                           <div className="space-y-1">
                             <input
-                              type="number"
-                              step="0.01"
-                              value={isHistHargaEmpty ? '' : (effectiveHistHarga > 0 ? effectiveHistHarga : '')}
-                              onChange={(e) => {
+                              type="text"
+                              inputMode="decimal"
+                              defaultValue={isHistHargaEmpty ? '' : (effectiveHistHarga > 0 ? formatPriceForInput(effectiveHistHarga, false) : '')}
+                              key={`${r.id}_${effectiveHistHarga}`}
+                              onBlur={(e) => {
                                 const val = e.target.value.trim();
                                 if (val === '') {
                                   (onUpdateRow as any)?.(r.id, { historyHarga: 0, historyHargaOverride: 0 });
                                 } else {
-                                  const p = parseFloat(val) || 0;
+                                  const p = parseFlexiblePrice(val);
                                   (onUpdateRow as any)?.(r.id, { historyHarga: p, historyHargaOverride: p === 0 ? 0 : p });
                                 }
                               }}
@@ -853,11 +1193,25 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                             <div className="flex items-center justify-between gap-1 pt-0.5 no-print">
                               <button
                                 type="button"
-                                onClick={() => (onUpdateRow as any)?.(r.id, { historyHarga: 0, historyHargaOverride: 0 })}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  (onUpdateRow as any)?.(r.id, { historyHarga: 0, historyHargaOverride: 0 });
+                                }}
                                 className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-500 border border-slate-200 transition cursor-pointer"
                                 title="Set kosong untuk barang baru yang belum punya riwayat harga"
                               >
-                                Kosongkan (Barang Baru)
+                                Kosongkan
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenHistoryModal(r);
+                                }}
+                                className="text-[9px] px-1.5 py-0.5 rounded bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 font-semibold transition cursor-pointer"
+                                title="Buka modal perbandingan riwayat harga & PBF"
+                              >
+                                Riwayat
                               </button>
                             </div>
                             {lastPurchase.options && lastPurchase.options.length > 0 && (
@@ -866,7 +1220,10 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                                   <button
                                     key={oIdx}
                                     type="button"
-                                    onClick={() => (onUpdateRow as any)?.(r.id, { historyHarga: opt.historyHarga, historyHargaOverride: opt.historyHarga })}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      (onUpdateRow as any)?.(r.id, { historyHarga: opt.historyHarga, historyHargaOverride: opt.historyHarga });
+                                    }}
                                     title={`Gunakan harga dari ${opt.label}: Rp ${formatPrice2Dec(opt.historyHarga)}`}
                                     className="text-[9px] px-1 py-0.5 rounded bg-slate-100 hover:bg-teal-100 hover:text-teal-800 text-slate-600 border border-slate-200 font-mono transition cursor-pointer"
                                   >
@@ -878,12 +1235,11 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                           </div>
                         ) : (
                           <div
-                            onClick={() => handleOpenHistoryModal(r)}
-                            className="cursor-pointer group/hist p-1 hover:bg-teal-50/70 rounded transition"
-                            title="Otomatis terisi dari Riwayat, Master, atau Pricelist. Klik untuk ubah manual atau pilih sumber."
+                            className="cursor-pointer group/hist p-0.5 hover:bg-teal-50/70 rounded transition"
+                            title="Klik baris ini untuk mengedit seluruh kolom"
                           >
                             <div className="flex items-center justify-end gap-1">
-                              <span className={`font-bold ${isHistHargaEmpty ? 'text-slate-400 font-normal italic' : 'text-slate-800 group-hover/hist:text-teal-800'}`}>
+                              <span className={`${isHistHargaEmpty ? 'text-slate-400 font-normal' : 'font-semibold text-slate-800 group-hover/hist:text-teal-800'}`}>
                                 {!isHistHargaEmpty && effectiveHistHarga > 0 ? `Rp ${formatPrice2Dec(effectiveHistHarga)}` : '-'}
                               </span>
                               <Edit3 className="w-2.5 h-2.5 text-slate-400 group-hover/hist:text-teal-600 opacity-0 group-hover/hist:opacity-100 transition shrink-0 no-print" />
@@ -924,7 +1280,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                       </td>
 
                       {/* TANGGAL */}
-                      <td className="p-1.5 text-center font-mono text-[11px] text-slate-500 border border-slate-200">
+                      <td className="py-2.5 px-2.5 text-center font-mono text-[11px] text-slate-600">
                         {isRowEditing ? (
                           <div className="space-y-1">
                             <input
@@ -932,14 +1288,15 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                               value={effectiveTglBeli !== '-' ? effectiveTglBeli : ''}
                               onChange={(e) => {
                                 const val = e.target.value.trim();
-                                onUpdateRow?.(r.id, 'tanggal', val === '' ? '-' : val);
+                                const normalized = val === '' ? '-' : val;
+                                (onUpdateRow as any)?.(r.id, { tanggal: normalized, tanggalOverride: normalized, isBarangBaru: false });
                               }}
                               className="w-full bg-slate-50 border border-slate-300 rounded px-1 py-0.5 text-[10px] font-mono focus:bg-white focus:border-teal-600 focus:outline-none"
                             />
                             <div className="flex items-center justify-between gap-1 pt-0.5 no-print">
                               <button
                                 type="button"
-                                onClick={() => onUpdateRow?.(r.id, 'tanggal', '-')}
+                                onClick={() => (onUpdateRow as any)?.(r.id, { tanggal: '-', tanggalOverride: '-' })}
                                 className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-500 border border-slate-200 transition cursor-pointer"
                                 title="Set kosong untuk barang baru yang belum ada tanggal pembelian"
                               >
@@ -954,7 +1311,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                                     <button
                                       key={oIdx}
                                       type="button"
-                                      onClick={() => onUpdateRow?.(r.id, 'tanggal', opt.tanggal)}
+                                      onClick={() => (onUpdateRow as any)?.(r.id, { tanggal: opt.tanggal, tanggalOverride: opt.tanggal, isBarangBaru: false })}
                                       title={`Gunakan tgl dari ${opt.label}: ${opt.tanggal}`}
                                       className="text-[9px] px-1 py-0.2 rounded bg-slate-100 hover:bg-teal-100 hover:text-teal-800 text-slate-600 border border-slate-200 font-mono transition cursor-pointer"
                                     >
@@ -966,12 +1323,11 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                           </div>
                         ) : (
                           <div
-                            onClick={() => handleOpenHistoryModal(r)}
-                            className="cursor-pointer group/tgl p-1 hover:bg-teal-50/70 rounded transition text-center"
-                            title="Otomatis terisi dari Riwayat, Master, atau Pricelist. Klik untuk ubah manual atau pilih sumber."
+                            className="cursor-pointer group/tgl p-0.5 hover:bg-teal-50/70 rounded transition text-center"
+                            title="Klik baris ini untuk mengedit seluruh kolom"
                           >
                             <div className="flex items-center justify-center gap-1">
-                              <span className={`font-semibold ${isTglEmpty || effectiveTglBeli === '-' ? 'text-slate-400 font-normal italic' : 'text-slate-700 group-hover/tgl:text-teal-800'}`}>
+                              <span className={`${isTglEmpty || effectiveTglBeli === '-' ? 'text-slate-400 font-normal' : 'font-semibold text-slate-700 group-hover/tgl:text-teal-800'}`}>
                                 {effectiveTglBeli}
                               </span>
                               <Edit3 className="w-2.5 h-2.5 text-slate-400 group-hover/tgl:text-teal-600 opacity-0 group-hover/tgl:opacity-100 transition shrink-0 no-print" />
@@ -1011,8 +1367,8 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         )}
                       </td>
 
-                      {/* PBF TERAKHIR BELI (AUTO-FOUND FROM HISTORY, MASTER, PRICELIST, OR MANUAL OVERRIDE) */}
-                      <td className="p-1.5 font-medium text-slate-700 border border-slate-200">
+                      {/* PBF TERAKHIR BELI */}
+                      <td className="py-2.5 px-2.5 font-medium text-slate-700">
                         {isRowEditing ? (
                           <div className="space-y-1">
                             <PbfAutocompleteInput
@@ -1020,10 +1376,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                               onChange={(val) => {
                                 const trimmed = val.trim();
                                 const finalVal = trimmed === '' ? '-' : trimmed;
-                                onUpdateRow?.(r.id, 'pbfTerakhir', finalVal);
-                                if (trimmed && !r.pbf) {
-                                  onUpdateRow?.(r.id, 'pbf', trimmed);
-                                }
+                                (onUpdateRow as any)?.(r.id, {
+                                  pbfTerakhir: finalVal,
+                                  pbfTerakhirOverride: finalVal,
+                                  isBarangBaru: false,
+                                  ...(trimmed && !r.pbf ? { pbf: trimmed } : {}),
+                                });
                               }}
                               onAutoRegisterPbf={onAutoRegisterPbf}
                               onSelectOffer={(offer) => {
@@ -1034,23 +1392,29 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                                 const newHargaJadi = Math.round(isCurrentPpn ? nettoHna * 1.11 : nettoHna);
                                 (onUpdateRow as any)?.(r.id, {
                                   pbfTerakhir: offer.pbf,
+                                  pbfTerakhirOverride: offer.pbf,
                                   pbf: offer.pbf,
                                   hna: offer.hna,
                                   diskonPct: offer.diskonPct,
                                   hnaPlusPpn,
                                   hargaJadi: newHargaJadi,
+                                  isBarangBaru: false,
                                 });
                               }}
                               suppliers={suppliers || []}
                               priceList={priceList || []}
                               drugName={r.nama}
+                              drugKemasan={r.kemasan}
+                              drugSatuan={r.satuan}
+                              drugBentukSediaan={r.bentukSediaan}
+                              drugSku={r.sku}
                               placeholder="Kosong (barang baru)..."
                               compact={true}
                             />
                             <div className="flex items-center justify-between gap-1 pt-0.5 no-print">
                               <button
                                 type="button"
-                                onClick={() => onUpdateRow?.(r.id, 'pbfTerakhir', '-')}
+                                onClick={() => (onUpdateRow as any)?.(r.id, { pbfTerakhir: '-', pbfTerakhirOverride: '-' })}
                                 className="text-[9px] px-1.5 py-0.5 rounded bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-500 border border-slate-200 transition cursor-pointer"
                                 title="Set kosong untuk barang baru yang belum punya riwayat PBF"
                               >
@@ -1066,8 +1430,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                                       key={oIdx}
                                       type="button"
                                       onClick={() => {
-                                        onUpdateRow?.(r.id, 'pbfTerakhir', opt.pbf);
-                                        if (!r.pbf) onUpdateRow?.(r.id, 'pbf', opt.pbf);
+                                        (onUpdateRow as any)?.(r.id, {
+                                          pbfTerakhir: opt.pbf,
+                                          pbfTerakhirOverride: opt.pbf,
+                                          isBarangBaru: false,
+                                          ...(!r.pbf ? { pbf: opt.pbf } : {}),
+                                        });
                                       }}
                                       title={`Gunakan PBF dari ${opt.label}: ${opt.pbf}`}
                                       className="text-[9px] px-1 py-0.2 rounded bg-slate-100 hover:bg-teal-100 hover:text-teal-800 text-slate-600 border border-slate-200 font-mono transition cursor-pointer truncate max-w-[130px]"
@@ -1080,12 +1448,11 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                           </div>
                         ) : (
                           <div
-                            onClick={() => handleOpenHistoryModal(r)}
-                            className="cursor-pointer group/pbf p-1 hover:bg-teal-50/70 rounded transition"
-                            title="Otomatis terisi dari Riwayat, Master, atau Pricelist. Klik untuk ubah manual atau kosongkan untuk barang baru."
+                            className="cursor-pointer group/pbf p-0.5 hover:bg-teal-50/70 rounded transition"
+                            title="Klik baris ini untuk mengedit seluruh kolom"
                           >
                             <div className="flex items-center justify-between">
-                              <span className={`truncate ${effectivePbfTerakhir === '-' ? 'text-slate-400 font-normal italic' : 'font-semibold text-slate-800 group-hover/pbf:text-teal-800'}`}>
+                              <span className={`truncate ${effectivePbfTerakhir === '-' ? 'text-slate-400 font-normal' : 'font-semibold text-slate-800 group-hover/pbf:text-teal-800'}`}>
                                 {effectivePbfTerakhir || '-'}
                               </span>
                               <div className="flex items-center gap-1 shrink-0 ml-1">
@@ -1121,8 +1488,8 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         )}
                       </td>
 
-                      {/* HARGA JADI (OTOMATIS TERSINKRONISASI DENGAN SUB TOTAL PER OBAT) */}
-                      <td className="p-1.5 text-right font-mono font-bold text-teal-800 border border-slate-200">
+                      {/* HARGA JADI */}
+                      <td className="py-2.5 px-2.5 text-right font-mono text-slate-900">
                         {isRowEditing ? (
                           <div className="space-y-1">
                             <div className="flex items-center gap-1 justify-end">
@@ -1139,10 +1506,13 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                               />
                             </div>
 
-                            <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                            <div className="flex items-center justify-end gap-1.5 pt-0.5 flex-wrap">
                               <button
                                 type="button"
-                                onClick={() => handleTogglePpn(r)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleTogglePpn(r);
+                                }}
                                 className={`px-1.5 py-0.5 rounded text-[9px] font-bold transition cursor-pointer ${
                                   isPpn
                                     ? 'bg-teal-100 text-teal-800 border border-teal-300'
@@ -1153,11 +1523,29 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                                 {isPpn ? '+PPN 11%' : 'Non-PPN'}
                               </button>
 
-                              {r.diskonPct && r.diskonPct > 0 ? (
-                                <span className="text-[9px] bg-amber-100 text-amber-800 px-1 py-0.2 rounded font-bold">
-                                  Disc {r.diskonPct}%
-                                </span>
-                              ) : null}
+                              <label className="inline-flex items-center gap-0.5 text-[9px] bg-amber-50 border border-amber-200 rounded px-1 py-0.5 text-amber-800 font-bold">
+                                <span>Disc</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max="100"
+                                  step="0.1"
+                                  value={r.diskonPct ?? 0}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    const disc = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0));
+                                    const baseHna = r.hna || 0;
+                                    const netto = baseHna * (1 - disc / 100);
+                                    const newHJ = Math.round((isPpn ? netto * 1.11 : netto) * 100) / 100;
+                                    (onUpdateRow as any)?.(r.id, {
+                                      diskonPct: disc,
+                                      hargaJadi: newHJ > 0 ? newHJ : r.hargaJadi,
+                                    });
+                                  }}
+                                  className="w-9 bg-white border border-amber-300 rounded px-0.5 text-right text-[9px] font-mono text-amber-900 focus:outline-none"
+                                />
+                                <span>%</span>
+                              </label>
 
                               {r.hna ? (
                                 <span className="text-[9px] text-slate-400 font-sans">
@@ -1173,12 +1561,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                             title="Klik untuk ubah Harga Jadi"
                           >
                             <div className="flex items-center justify-end gap-1">
-                              <span className="font-extrabold text-teal-900 group-hover/hrg:text-teal-700">
+                              <span className="font-medium text-slate-900 group-hover/hrg:text-teal-700 whitespace-nowrap">
                                 Rp {formatPrice2Dec(hargaJadi)}
                               </span>
                               <Edit3 className="w-2.5 h-2.5 text-slate-300 group-hover/hrg:text-teal-600 opacity-0 group-hover/hrg:opacity-100 transition no-print" />
                             </div>
-                            <div className="flex items-center justify-end gap-1 text-[9px] text-slate-400 font-sans">
+                            <div className="flex items-center justify-end gap-1 text-[9px] text-slate-400 font-sans no-print">
                               <span>{isPpn ? 'Termasuk PPN' : 'Harga Netto'}</span>
                               {r.diskonPct && r.diskonPct > 0 ? (
                                 <span className="text-amber-700 font-semibold">(Disc {r.diskonPct}%)</span>
@@ -1188,8 +1576,8 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         )}
                       </td>
 
-                      {/* STOK SISA (BISA DITULISKAN ANGKA DAN HURUF) */}
-                      <td className="p-1.5 text-center font-mono font-bold text-slate-700 border border-slate-200">
+                      {/* STOK SISA */}
+                      <td className="py-2.5 px-2 text-center text-slate-700">
                         {isRowEditing ? (
                           <input
                             type="text"
@@ -1202,7 +1590,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         ) : (
                           <div
                             onClick={() => setEditingRowId(r.id)}
-                            className="cursor-pointer font-mono font-bold text-slate-700 hover:text-teal-700 transition"
+                            className="cursor-pointer text-slate-700 hover:text-teal-700 transition"
                             title="Klik untuk edit stok (bisa angka dan huruf)"
                           >
                             {r.stok !== undefined && r.stok !== '' ? r.stok : 0}
@@ -1211,7 +1599,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                       </td>
 
                       {/* PESAN / KUANTITAS BELI */}
-                      <td className="p-1.5 text-center font-mono font-extrabold text-teal-700 bg-teal-50/60 border border-slate-200">
+                      <td className="py-2.5 px-2 text-center font-bold text-teal-700">
                         {isRowEditing ? (
                           <input
                             type="number"
@@ -1228,7 +1616,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         ) : (
                           <div
                             onClick={() => setEditingRowId(r.id)}
-                            className="cursor-pointer font-extrabold text-teal-800 hover:text-teal-600 transition"
+                            className="cursor-pointer font-bold text-teal-700 hover:text-teal-600 transition"
                             title="Klik untuk ubah kuantitas"
                           >
                             {r.beli || 0}
@@ -1236,8 +1624,8 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         )}
                       </td>
 
-                      {/* SUB TOTAL (SINKRONISASI LANGSUNG DENGAN HARGA JADI) */}
-                      <td className="p-2 text-right font-mono font-extrabold text-slate-900 border border-slate-200">
+                      {/* SUB TOTAL */}
+                      <td className="py-2.5 px-2.5 text-right font-mono font-bold text-slate-900">
                         {isRowEditing ? (
                           <div className="space-y-0.5">
                             <div className="flex items-center gap-1 justify-end">
@@ -1262,7 +1650,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                             className="cursor-pointer group/subtot transition"
                             title="Klik untuk edit Subtotal / Harga Jadi"
                           >
-                            <span className="font-mono font-extrabold text-slate-900 group-hover/subtot:text-teal-800 whitespace-nowrap">
+                            <span className="font-mono font-bold text-slate-900 group-hover/subtot:text-teal-800 whitespace-nowrap">
                               Rp {formatPrice2Dec(subtotal)}
                             </span>
                           </div>
@@ -1271,30 +1659,55 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
 
                       {/* ROW ACTION */}
                       {(isManualEditMode || editingRowId) && (
-                        <td className="p-1.5 text-center border border-slate-200 no-print">
-                          <div className="flex items-center justify-center gap-1">
+                        <td className="py-2 px-1.5 text-center no-print">
+                          <div className="flex items-center justify-center gap-1 flex-wrap">
                             {editingRowId === r.id && !isManualEditMode && (
                               <button
-                                onClick={() => setEditingRowId(null)}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingRowId(null);
+                                }}
                                 title="Selesai Edit Baris Ini"
-                                className="px-1.5 py-0.5 bg-teal-100 hover:bg-teal-200 text-teal-800 rounded transition font-bold text-[10px] flex items-center gap-0.5 cursor-pointer"
+                                className="px-2 py-1 bg-teal-700 hover:bg-teal-800 text-white rounded-md transition font-bold text-[10px] flex items-center gap-0.5 cursor-pointer shadow-xs"
                               >
-                                <Check className="w-3 h-3 text-teal-700" />
+                                <Check className="w-3 h-3" />
                                 <span>OK</span>
                               </button>
                             )}
-                            {isManualEditMode && onDuplicateRow && (
+                            {isRowEditing && (
                               <button
-                                onClick={() => onDuplicateRow(r)}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleOpenHistoryModal(r);
+                                }}
+                                title="Buka Riwayat Harga & PBF"
+                                className="p-1 text-teal-600 hover:text-teal-800 hover:bg-teal-100 rounded transition cursor-pointer"
+                              >
+                                <HistoryIcon className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {isRowEditing && onDuplicateRow && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDuplicateRow(r);
+                                }}
                                 title="Duplikasi Baris"
                                 className="p-1 text-slate-400 hover:text-indigo-600 transition cursor-pointer"
                               >
                                 <Copy className="w-3.5 h-3.5" />
                               </button>
                             )}
-                            {isManualEditMode && onRemoveRow && (
+                            {isRowEditing && onRemoveRow && (
                               <button
-                                onClick={() => onRemoveRow(r.id)}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onRemoveRow(r.id);
+                                }}
                                 title="Hapus Baris"
                                 className="p-1 text-slate-400 hover:text-rose-600 transition cursor-pointer"
                               >
@@ -1312,63 +1725,44 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
           </table>
         </div>
 
-        {/* Totals Section */}
-        <div className="pt-3 border-t-2 border-slate-800 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div className="text-xs text-slate-500 max-w-md">
-            <p className="font-semibold text-slate-700">Catatan Pengadaan Farmasi:</p>
-            <p>
-              Dokumen usulan ini dicetak dalam format <strong>{orientation.toUpperCase()}</strong> dan telah disesuaikan dengan ketentuan Surat Pesanan (SP) sarana kefarmasian resmi.
-            </p>
+        {/* Bottom Footer Row: Signatures (Left & Center) + Soft Mint Totals Card (Right) */}
+        <div className="pt-2 flex flex-col md:flex-row justify-between items-stretch md:items-start gap-6">
+          {/* Signatures Left & Center */}
+          <div className="grid grid-cols-2 gap-6 sm:gap-10 flex-1 text-xs text-slate-700 pt-1">
+            <div className="flex flex-col justify-between min-h-[96px]">
+              <p className="text-slate-600">Dibuat oleh (Petugas Farmasi):</p>
+              <div className="border-b border-slate-400 w-44 mt-12" />
+            </div>
+
+            <div className="flex flex-col justify-between min-h-[96px]">
+              <p className="text-slate-600">Mengetahui (APA):</p>
+              <div className="mt-10">
+                <p className="font-bold text-slate-900 leading-tight">
+                  {effectivePharmacist}
+                </p>
+                <p className="text-[11px] font-normal text-slate-500 font-mono mt-0.5">
+                  SIPA: {effectiveSipa}
+                </p>
+              </div>
+            </div>
           </div>
 
-          <div className="bg-teal-900 text-white p-4 rounded-xl text-right w-full sm:w-auto min-w-[280px] space-y-1 shadow-md">
-            <div className="flex justify-between text-xs text-teal-200">
-              <span>Subtotal Usulan ({validRows.length} item):</span>
-              <span className="font-mono">Rp {formatPrice2Dec(grandTotal)}</span>
+          {/* Soft Mint Totals Box */}
+          <div className="bg-emerald-50/70 border border-emerald-300/80 text-slate-800 px-5 py-4 rounded-xl w-full md:w-auto min-w-[300px] sm:min-w-[330px] space-y-2">
+            <div className="flex justify-between items-center text-xs text-slate-700">
+              <span>Subtotal ({validRows.length} item):</span>
+              <span className="font-mono font-medium text-slate-900">Rp {formatPrice2Dec(grandTotal)}</span>
             </div>
-            {diskonCOD > 0 && (
-              <div className="flex justify-between text-xs text-amber-300">
-                <span>Diskon Tunai ({diskonCOD}%):</span>
-                <span className="font-mono">- Rp {formatPrice2Dec(codDiscountRp)}</span>
-              </div>
-            )}
-            <div className="flex justify-between items-center pt-2 border-t border-teal-700 text-sm">
-              <span className="font-bold text-white uppercase text-[11px]">TOTAL ESTIMASI:</span>
-              <span className="font-black text-lg font-mono text-teal-300">
+            <div className="flex justify-between items-center text-xs text-teal-700">
+              <span>Diskon Tunai / COD ({diskonCOD || 0}%):</span>
+              <span className="font-mono font-medium">- Rp {formatPrice2Dec(codDiscountRp)}</span>
+            </div>
+            <div className="flex justify-between items-center pt-2.5 border-t border-emerald-200 text-sm">
+              <span className="font-extrabold text-emerald-950 uppercase text-xs tracking-wide">TOTAL ESTIMASI:</span>
+              <span className="font-extrabold text-base sm:text-lg font-mono text-emerald-950">
                 Rp {formatPrice2Dec(finalTotal)}
               </span>
             </div>
-          </div>
-        </div>
-
-        {/* Signatures Area (Responsive to Orientation) */}
-        <div
-          className={`pt-8 border-t border-slate-200 text-center text-xs text-slate-700 ${
-            orientation === 'portrait' ? 'grid grid-cols-3 gap-3' : 'grid grid-cols-3 gap-8'
-          }`}
-        >
-          <div className="space-y-12">
-            <p className="font-medium text-slate-600">Dibuat oleh:</p>
-            <div className="border-b border-slate-400 w-32 sm:w-36 mx-auto" />
-            <p className="text-[11px] text-slate-500">Staf Pengadaan / Farmasi</p>
-          </div>
-
-          <div className="space-y-12">
-            <p className="font-medium text-slate-600">Mengetahui (APA):</p>
-            <div className="border-b border-slate-400 w-36 sm:w-44 mx-auto" />
-            <p className="font-bold text-slate-900 leading-tight">
-              {effectivePharmacist}
-              <br />
-              <span className="text-[10px] sm:text-[11px] font-normal text-slate-500 font-mono">
-                SIPA: {effectiveSipa}
-              </span>
-            </p>
-          </div>
-
-          <div className="space-y-12">
-            <p className="font-medium text-slate-600">Disetujui oleh:</p>
-            <div className="border-b border-slate-400 w-32 sm:w-36 mx-auto" />
-            <p className="text-[11px] text-slate-500">Pimpinan / Pemilik Sarana</p>
           </div>
         </div>
       </div>
@@ -1384,6 +1778,17 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onExportDraftJson && (
+            <button
+              onClick={onExportDraftJson}
+              title="Unduh file Draft (.json) agar dapat di-upload ulang seketika tanpa OCR"
+              className="px-3.5 py-2.5 bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border border-teal-400/30 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer backdrop-blur-md"
+            >
+              <Save className="w-3.5 h-3.5 text-teal-300" />
+              <span>Unduh Draft (.json)</span>
+            </button>
+          )}
+
           <button
             onClick={onExportExcel}
             className="px-4 py-2.5 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 rounded-2xl text-xs font-bold flex items-center gap-1.5 shadow-lg shadow-emerald-500/10 transition cursor-pointer backdrop-blur-md"
@@ -1428,16 +1833,56 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
         </div>
       </div>
 
+      {/* Tombol Intuitif Kembali ke Atas (Bawah Dokumen Usulan SP) */}
+      <div className="pt-4 pb-2 flex justify-center no-print">
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          className="w-full sm:w-auto px-6 py-3 bg-slate-900/85 hover:bg-slate-800 text-slate-200 hover:text-white border border-slate-700 hover:border-teal-500/50 rounded-2xl text-xs font-bold flex items-center justify-center gap-3 shadow-xl shadow-black/40 transition-all active:scale-95 cursor-pointer backdrop-blur-md group"
+          title="Kembali ke bagian paling atas dokumen usulan surat pesanan"
+        >
+          <div className="w-8 h-8 rounded-xl bg-teal-500/20 group-hover:bg-teal-600 flex items-center justify-center text-teal-300 group-hover:text-white transition-colors">
+            <ArrowUp className="w-4 h-4 transition-transform group-hover:-translate-y-0.5" />
+          </div>
+          <div className="text-left">
+            <div className="font-bold text-white flex items-center gap-1.5">
+              <span>Kembali ke Atas</span>
+              <span className="text-[10px] text-teal-300 font-normal group-hover:text-white">(&uarr; Scroll to Top)</span>
+            </div>
+            <div className="text-[10px] text-slate-400 font-normal">
+              Menuju ke header surat pesanan &amp; tabel atas tanpa perlu scroll manual
+            </div>
+          </div>
+        </button>
+      </div>
+
+      {/* Floating Action Button (FAB) Scroll to Top */}
+      <ScrollToTopButton label="Ke Atas" />
+
+      {/* Floating Quick Action Speed Dial (Bottom-Right Corner) */}
+      <QuickActionSpeedDial
+        viewType="usulan"
+        onAddRow={() => onAddRow && onAddRow()}
+        onAutoBestPrice={() => onApplyAllBestPrices && onApplyAllBestPrices()}
+        onClearSheet={onResetSheet}
+        onExportOrPrint={onPrint}
+      />
+
       {/* 3. MODAL KELOLA HISTORY HARGA & PEMBELIAN TERAKHIR (OTOMATIS & MANUAL) */}
       {selectedHistoryRow && (() => {
         const last = findLastPurchaseInfo(selectedHistoryRow, history, masterList, priceList);
 
         const handleApplyOption = (opt: LastPurchaseOption) => {
+          const cleanPrice = parseFlexiblePrice(opt.historyHarga);
+          const cleanTgl = opt.tanggal || '-';
+          const cleanPbf = opt.pbf || '-';
           (onUpdateRow as any)?.(selectedHistoryRow.id, {
-            historyHarga: opt.historyHarga,
-            historyHargaOverride: opt.historyHarga,
-            tanggal: opt.tanggal,
-            pbfTerakhir: opt.pbf,
+            historyHarga: cleanPrice,
+            historyHargaOverride: cleanPrice,
+            tanggal: cleanTgl,
+            tanggalOverride: cleanTgl,
+            pbfTerakhir: cleanPbf,
+            pbfTerakhirOverride: cleanPbf,
             isBarangBaru: false,
           });
           setSelectedHistoryRow(null);
@@ -1445,8 +1890,8 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
 
         const handleSaveManual = () => {
           const rawPrice = manualHistoryHargaInput.trim();
-          const price = rawPrice === '' ? 0 : parseFloat(rawPrice) || 0;
-          const isPriceEmpty = rawPrice === '' || price === 0;
+          const price = parseFlexiblePrice(rawPrice);
+          const isPriceEmpty = rawPrice === '' || price <= 0;
 
           const rawDate = manualTanggalInput.trim();
           const isDateEmpty = rawDate === '' || rawDate === '-';
@@ -1460,18 +1905,34 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
             historyHarga: price,
             historyHargaOverride: isPriceEmpty ? 0 : price,
             tanggal: isDateEmpty ? '-' : rawDate,
+            tanggalOverride: isDateEmpty ? '-' : rawDate,
             pbfTerakhir: isPbfEmpty ? '-' : rawPbf,
-            isBarangBaru: isBarangBaru ? true : (isPbfEmpty && isPriceEmpty ? true : false),
+            pbfTerakhirOverride: isPbfEmpty ? '-' : rawPbf,
+            isBarangBaru: isBarangBaru ? true : false,
           });
           setSelectedHistoryRow(null);
         };
 
         const handleResetToAuto = () => {
+          const autoDetected = findLastPurchaseInfo(
+            {
+              sku: selectedHistoryRow.sku,
+              nama: selectedHistoryRow.nama,
+              satuan: selectedHistoryRow.satuan,
+              kemasan: selectedHistoryRow.kemasan,
+              bentukSediaan: selectedHistoryRow.bentukSediaan,
+            },
+            history,
+            masterList,
+            priceList
+          );
           (onUpdateRow as any)?.(selectedHistoryRow.id, {
-            historyHarga: 0,
+            historyHarga: autoDetected.historyHarga > 0 ? autoDetected.historyHarga : 0,
             historyHargaOverride: undefined,
-            tanggal: '',
-            pbfTerakhir: undefined,
+            tanggal: autoDetected.tanggal && autoDetected.tanggal !== '-' ? autoDetected.tanggal : '',
+            tanggalOverride: undefined,
+            pbfTerakhir: autoDetected.pbf && autoDetected.pbf !== '-' ? autoDetected.pbf : '',
+            pbfTerakhirOverride: undefined,
             isBarangBaru: false,
           });
           setSelectedHistoryRow(null);
@@ -1514,9 +1975,9 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                 <div className="p-3.5 bg-teal-50/80 border border-teal-200 rounded-2xl flex items-start gap-3 text-xs text-teal-900">
                   <Sparkles className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
                   <div>
-                    <span className="font-bold">Pengisian Otomatis & Fleksibel:</span> History Harga dan Tanggal Beli
-                    Terakhir otomatis terisi tanpa harus diminta, diprioritaskan dari Riwayat Pembelian resmi, Master SKU,
-                    atau Pricelist PBF. Anda dapat memilih salah satu sumber di bawah atau mengisinya secara manual.
+                    <span className="font-bold">Penalaran Riwayat Pembelian (&lt; Hari Ini):</span> History Harga, Tanggal Beli
+                    Terakhir, dan PBF Terakhir otomatis terisi hanya dari catatan resmi <strong>Riwayat Pembelian sebelum hari ini</strong>.
+                    Jika belum ada transaksi sebelum hari ini, kolom otomatis dikosongkan (-).
                   </div>
                 </div>
 
@@ -1524,13 +1985,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                 <div>
                   <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2.5 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-teal-600" />
-                    <span>Sumber Otomatis Terdeteksi ({last.options.length} Ditemukan)</span>
+                    <span>Riwayat Pembelian Sebelum Hari Ini ({last.options.length} Ditemukan)</span>
                   </h4>
 
                   {last.options.length === 0 ? (
                     <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-center text-xs text-slate-500">
-                      Belum ditemukan riwayat transaksi sebelumnya atau data master obat yang cocok. Silakan gunakan input
-                      manual di bawah.
+                      Belum ditemukan catatan Riwayat Pembelian sebelum hari ini untuk obat &amp; kemasan ini. Kolom otomatis dikosongkan (-) sebagai Barang Baru, atau Anda dapat mengisi manual di bawah.
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1600,16 +2060,33 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {/* Input Harga */}
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">History Harga (Rp):</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={manualHistoryHargaInput}
-                        onChange={(e) => setManualHistoryHargaInput(e.target.value)}
-                        placeholder="Contoh: 45000.00 (kosongkan jika baru)"
-                        className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
-                      />
-                      <div className="mt-1">
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-bold text-slate-700">History Harga (Rp):</label>
+                        {manualHistoryHargaInput.trim() !== '' && (
+                          <span className="text-[10px] font-mono font-bold text-teal-700 bg-teal-50 px-1.5 py-0.5 rounded border border-teal-200">
+                            Terbaca: Rp {formatPrice2Dec(parseFlexiblePrice(manualHistoryHargaInput))}
+                          </span>
+                        )}
+                      </div>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={manualHistoryHargaInput}
+                          onChange={(e) => setManualHistoryHargaInput(e.target.value)}
+                          onBlur={() => {
+                            if (manualHistoryHargaInput.trim() !== '') {
+                              const parsed = parseFlexiblePrice(manualHistoryHargaInput);
+                              if (parsed > 0) {
+                                setManualHistoryHargaInput(formatPriceForInput(parsed, false));
+                              }
+                            }
+                          }}
+                          placeholder="Contoh: 29.700 atau 29700,27"
+                          className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 focus:bg-white focus:border-teal-600 focus:outline-none"
+                        />
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-1">
                         <button
                           type="button"
                           onClick={() => setManualHistoryHargaInput('')}
@@ -1617,10 +2094,25 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         >
                           + Kosongkan Harga (Barang Baru / Tanpa Riwayat)
                         </button>
+                        {manualHistoryHargaInput.trim() !== '' && parseFlexiblePrice(manualHistoryHargaInput) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const p = parseFlexiblePrice(manualHistoryHargaInput);
+                              const hasDotThousands = manualHistoryHargaInput.includes('.');
+                              setManualHistoryHargaInput(formatPriceForInput(p, !hasDotThousands));
+                            }}
+                            className="text-[10px] text-slate-500 hover:text-slate-800 font-mono hover:underline cursor-pointer"
+                            title="Format titik ribuan atau koma desimal"
+                          >
+                            Format: {formatPriceForInput(parseFlexiblePrice(manualHistoryHargaInput), true)}
+                          </button>
+                        )}
                       </div>
-                      {manualHistoryHargaInput.trim() !== '' && parseFloat(manualHistoryHargaInput) > 0 ? (
-                        <p className="text-[10px] text-teal-700 font-mono mt-1">
-                          Rp {formatPrice2Dec(parseFloat(manualHistoryHargaInput))}
+                      {manualHistoryHargaInput.trim() !== '' && parseFlexiblePrice(manualHistoryHargaInput) > 0 ? (
+                        <p className="text-[11px] text-teal-800 font-mono font-bold mt-1.5 bg-teal-50/70 p-1.5 rounded-lg border border-teal-200/60 flex items-center justify-between">
+                          <span className="text-[10px] font-sans font-medium text-teal-700">Format Resmi:</span>
+                          <span>Rp {formatPrice2Dec(parseFlexiblePrice(manualHistoryHargaInput))}</span>
                         </p>
                       ) : (
                         <p className="text-[10px] text-slate-400 italic mt-1">
@@ -1641,10 +2133,10 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                       <div className="flex flex-col gap-0.5 mt-1">
                         <button
                           type="button"
-                          onClick={() => setManualTanggalInput(new Date().toISOString().split('T')[0])}
+                          onClick={() => setManualTanggalInput(getLocalIsoDateString())}
                           className="text-[10px] text-teal-700 hover:underline font-semibold text-left cursor-pointer"
                         >
-                          + Set Hari Ini ({new Date().toISOString().split('T')[0]})
+                          + Set Hari Ini ({getLocalIsoDateString()})
                         </button>
                         <button
                           type="button"
@@ -1663,7 +2155,14 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
 
                     {/* Input PBF */}
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 mb-1">PBF Terakhir Beli:</label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-bold text-slate-700">PBF Terakhir Beli:</label>
+                        {manualPbfInput.trim() !== '' && (
+                          <span className="text-[10px] font-bold text-teal-800 bg-teal-50 px-1.5 py-0.5 rounded border border-teal-200 truncate max-w-[150px]">
+                            {manualPbfInput}
+                          </span>
+                        )}
+                      </div>
                       <PbfAutocompleteInput
                         value={manualPbfInput}
                         onChange={(val) => setManualPbfInput(val)}
@@ -1671,7 +2170,12 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         suppliers={suppliers || []}
                         priceList={priceList || []}
                         drugName={selectedHistoryRow.nama}
+                        drugKemasan={selectedHistoryRow.kemasan}
+                        drugSatuan={selectedHistoryRow.satuan}
+                        drugBentukSediaan={selectedHistoryRow.bentukSediaan}
+                        drugSku={selectedHistoryRow.sku}
                         placeholder="Nama supplier PBF (atau kosongkan)..."
+                        theme="light"
                       />
                       <div className="mt-1">
                         <button
@@ -1696,7 +2200,7 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                         type="button"
                         onClick={handleResetToAuto}
                         className="px-3 py-2 text-xs text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-xl font-medium flex items-center gap-1.5 transition cursor-pointer"
-                        title="Hapus penimpaan manual dan kembalikan ke pencarian otomatis dari Riwayat, Master, atau Pricelist"
+                        title="Hapus penimpaan manual dan kembalikan ke pencarian otomatis dari Riwayat Pembelian sebelum hari ini"
                       >
                         <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
                         <span>Deteksi Otomatis</span>
@@ -1708,7 +2212,9 @@ export const UsulanView: React.FC<UsulanViewProps> = ({
                             historyHarga: 0,
                             historyHargaOverride: 0,
                             tanggal: '-',
+                            tanggalOverride: '-',
                             pbfTerakhir: '-',
+                            pbfTerakhirOverride: '-',
                             isBarangBaru: true,
                           });
                           setSelectedHistoryRow(null);

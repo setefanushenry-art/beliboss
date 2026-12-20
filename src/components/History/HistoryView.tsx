@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   History,
   Search,
@@ -18,11 +18,39 @@ import {
   Square,
   ShieldCheck,
   ArrowRight,
+  Sparkles,
+  Zap,
+  Layers,
+  Database,
 } from 'lucide-react';
-import { PurchaseHistoryItem } from '../../types';
+import { MasterDrugItem, PurchaseHistoryItem, DrugCalculationRow, DrugCategory } from '../../types';
+import {
+  scanMissingMasterFromHistory,
+  convertMissingCandidateToMasterItem,
+} from '../../utils/historyMasterSync';
+import { normalizeDrugName, parseDrugNameAndDosage, resolveEffectiveDosageDescriptor } from '../../utils/bestPriceHelper';
+
+const BulkSyncModal = React.lazy(() =>
+  import('./BulkSyncModal').then((m) => ({ default: m.BulkSyncModal }))
+);
+const DrugDateHistoryModal = React.lazy(() =>
+  import('./DrugDateHistoryModal').then((m) => ({ default: m.DrugDateHistoryModal }))
+);
 
 interface HistoryViewProps {
   history: PurchaseHistoryItem[];
+  masterList?: MasterDrugItem[];
+  proposalRows?: Record<DrugCategory, DrugCalculationRow[]> | DrugCalculationRow[];
+  onBulkRegisterToMaster?: (items: MasterDrugItem[]) => void;
+  onSyncDatesToUsulan?: () => void;
+  onApplyDrugDateToUsulan?: (
+    drugName: string,
+    date: string,
+    pbf?: string,
+    hpp?: number,
+    sku?: string
+  ) => void;
+  onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
   onDeleteHistoryItem: (id: string) => void;
   onDeleteMultipleItems?: (ids: string[]) => void;
   onClearHistory: () => void;
@@ -35,6 +63,12 @@ interface HistoryViewProps {
 
 export const HistoryView: React.FC<HistoryViewProps> = ({
   history,
+  masterList = [],
+  proposalRows = [],
+  onBulkRegisterToMaster,
+  onSyncDatesToUsulan,
+  onApplyDrugDateToUsulan,
+  onShowToast,
   onDeleteHistoryItem,
   onDeleteMultipleItems,
   onClearHistory,
@@ -47,6 +81,13 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   const [search, setSearch] = useState('');
   const [selectedCat, setSelectedCat] = useState<'all' | 'reguler' | 'prekursor' | 'oot'>('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedDateFilter, setSelectedDateFilter] = useState<string | null>(null);
+  const [selectedDrugForDateHistory, setSelectedDrugForDateHistory] = useState<{
+    nama: string;
+    sku?: string;
+    satuan?: string;
+  } | null>(null);
+  const [isBulkSyncModalOpen, setIsBulkSyncModalOpen] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{
     isOpen: boolean;
     type: 'all' | 'category' | 'selected';
@@ -62,15 +103,90 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
   });
   const [isSavedFeedback, setIsSavedFeedback] = useState(false);
 
+  // Map of purchase frequency per drug + dosage form in history
+  const drugPurchaseCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    history.forEach((h) => {
+      const cleanNorm = normalizeDrugName(parseDrugNameAndDosage(h.nama).cleanNama) || normalizeDrugName(h.nama);
+      const desc = resolveEffectiveDosageDescriptor({ nama: h.nama, satuan: h.satuan });
+      const key = `${cleanNorm}__${desc.clinicalForm || desc.containerUnit || ''}`;
+      map[key] = (map[key] || 0) + 1;
+    });
+    return map;
+  }, [history]);
+
+  // Ensure proposalRows is safely converted into flat DrugCalculationRow[]
+  const normalizedProposalRows: DrugCalculationRow[] = useMemo(() => {
+    if (!proposalRows) return [];
+    if (Array.isArray(proposalRows)) return proposalRows;
+    return Object.values(proposalRows).flat();
+  }, [proposalRows]);
+
+  // Scan purchase history entries against Master SKU list
+  const scanResult = useMemo(() => {
+    return scanMissingMasterFromHistory(history, masterList);
+  }, [history, masterList]);
+
+  // Fast lookup set of missing drug names + dosage form for row-level badge
+  const missingDrugNamesSet = useMemo(() => {
+    const set = new Set<string>();
+    scanResult.missingItems.forEach((m) => {
+      const cleanNorm = normalizeDrugName(parseDrugNameAndDosage(m.nama).cleanNama) || normalizeDrugName(m.nama);
+      const desc = resolveEffectiveDosageDescriptor({ nama: m.nama, satuan: m.satuan, kemasan: m.kemasan });
+      set.add(`${cleanNorm}__${desc.clinicalForm || desc.containerUnit || ''}`);
+    });
+    return set;
+  }, [scanResult.missingItems]);
+
+  // One-click action to register all missing items directly
+  const handleOneClickRegisterAll = () => {
+    if (!onBulkRegisterToMaster || scanResult.missingItems.length === 0) return;
+    const masterItems = scanResult.missingItems.map(convertMissingCandidateToMasterItem);
+    onBulkRegisterToMaster(masterItems);
+    import('canvas-confetti')
+      .then((m) => m.default({ particleCount: 70, spread: 75, origin: { y: 0.65 } }))
+      .catch(() => {});
+    if (onShowToast) {
+      onShowToast(
+        `Sukses! ${masterItems.length} obat dari Riwayat Pembelian berhasil didaftarkan ke Master SKU!`,
+        'success'
+      );
+    }
+  };
+
+  const handleRegisterCandidatesFromModal = (items: MasterDrugItem[]) => {
+    if (!onBulkRegisterToMaster || items.length === 0) return;
+    onBulkRegisterToMaster(items);
+    import('canvas-confetti')
+      .then((m) => m.default({ particleCount: 70, spread: 75, origin: { y: 0.65 } }))
+      .catch(() => {});
+    if (onShowToast) {
+      onShowToast(
+        `Sukses! ${items.length} obat dari Riwayat Pembelian berhasil didaftarkan ke Master SKU!`,
+        'success'
+      );
+    }
+  };
+
   const filtered = history.filter((h) => {
     const matchesCat = selectedCat === 'all' || h.kategori === selectedCat;
     const matchesSearch =
       h.nama.toLowerCase().includes(search.toLowerCase()) ||
       (h.sku && h.sku.toLowerCase().includes(search.toLowerCase())) ||
       (h.pbf && h.pbf.toLowerCase().includes(search.toLowerCase())) ||
-      (h.noSp && h.noSp.toLowerCase().includes(search.toLowerCase()));
-    return matchesCat && matchesSearch;
+      (h.noSp && h.noSp.toLowerCase().includes(search.toLowerCase())) ||
+      (h.tgl && h.tgl.toLowerCase().includes(search.toLowerCase()));
+    const matchesDate = !selectedDateFilter || h.tgl === selectedDateFilter;
+    return matchesCat && matchesSearch && matchesDate;
   });
+
+  const handleSyncDatesToUsulanAction = () => {
+    if (onSyncDatesToUsulan) {
+      onSyncDatesToUsulan();
+    } else if (onShowToast) {
+      onShowToast('Tanggal riwayat sudah terhubung dengan lembar Usulan SP.', 'info');
+    }
+  };
 
   const totalPengeluaran = filtered.reduce((acc, curr) => acc + (curr.total || 0), 0);
   const totalItemsOrdered = filtered.reduce((acc, curr) => acc + (curr.qty || 0), 0);
@@ -173,18 +289,6 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
       {/* 1. METRICS DASHBOARD */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-white/[0.04] backdrop-blur-2xl border border-white/10 rounded-3xl p-5 flex items-center gap-4 shadow-2xl">
-          <div className="p-3.5 rounded-2xl bg-indigo-500/20 text-indigo-300 border border-indigo-400/30 backdrop-blur-md shadow-lg shadow-indigo-500/10">
-            <DollarSign className="w-5 h-5" />
-          </div>
-          <div>
-            <p className="text-slate-400 text-xs font-medium">Total Nilai Pembelian</p>
-            <p className="text-lg font-black text-white font-mono">
-              Rp {formatCurrency(totalPengeluaran)}
-            </p>
-          </div>
-        </div>
-
-        <div className="bg-white/[0.04] backdrop-blur-2xl border border-white/10 rounded-3xl p-5 flex items-center gap-4 shadow-2xl">
           <div className="p-3.5 rounded-2xl bg-amber-500/20 text-amber-300 border border-amber-400/30 backdrop-blur-md shadow-lg shadow-amber-500/10">
             <Package className="w-5 h-5" />
           </div>
@@ -203,7 +307,100 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             <p className="text-lg font-black text-sky-300 font-mono">{filtered.length} Entri</p>
           </div>
         </div>
+
+        {/* 3. MASTER SKU SYNC STATUS */}
+        <div
+          onClick={() => {
+            if (scanResult.missingItems.length > 0) {
+              setIsBulkSyncModalOpen(true);
+            }
+          }}
+          className={`bg-white/[0.04] backdrop-blur-2xl border rounded-3xl p-5 flex items-center gap-4 shadow-2xl transition ${
+            scanResult.missingItems.length > 0
+              ? 'border-amber-500/30 hover:border-amber-500/50 hover:bg-amber-500/[0.06] cursor-pointer'
+              : 'border-white/10'
+          }`}
+          title={
+            scanResult.missingItems.length > 0
+              ? 'Ada obat yang belum terdaftar di Master SKU. Klik untuk buka Bulk Sync.'
+              : 'Semua riwayat obat sudah terdaftar di Master SKU.'
+          }
+        >
+          <div
+            className={`p-3.5 rounded-2xl border backdrop-blur-md shadow-lg ${
+              scanResult.missingItems.length > 0
+                ? 'bg-amber-500/20 text-amber-300 border-amber-400/30 shadow-amber-500/10'
+                : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30 shadow-emerald-500/10'
+            }`}
+          >
+            {scanResult.missingItems.length > 0 ? (
+              <Sparkles className="w-5 h-5 text-amber-300" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-emerald-300" />
+            )}
+          </div>
+          <div>
+            <p className="text-slate-400 text-xs font-medium">Status Master SKU</p>
+            <p
+              className={`text-lg font-black font-mono ${
+                scanResult.missingItems.length > 0 ? 'text-amber-300' : 'text-emerald-300'
+              }`}
+            >
+              {scanResult.missingItems.length > 0
+                ? `${scanResult.missingItems.length} Belum Terdaftar`
+                : '100% Terdaftar'}
+            </p>
+            <p className="text-[10px] text-slate-400 mt-0.5">
+              {scanResult.missingItems.length > 0
+                ? 'Klik untuk One-Click Sync'
+                : `${scanResult.alreadyInMasterCount} obat sinkron`}
+            </p>
+          </div>
+        </div>
       </div>
+
+      {/* BULK SYNC MISSING MASTER ITEMS BANNER */}
+      {scanResult.missingItems.length > 0 && (
+        <div className="bg-gradient-to-r from-amber-500/15 via-indigo-500/15 to-purple-500/15 border border-amber-500/30 rounded-3xl p-4 sm:p-5 flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl backdrop-blur-2xl animate-in fade-in">
+          <div className="flex items-start gap-3.5">
+            <div className="p-3 rounded-2xl bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0 shadow-lg shadow-amber-500/15">
+              <Sparkles className="w-5 h-5 text-amber-300" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h4 className="text-sm font-bold text-white">
+                  Ditemukan {scanResult.missingItems.length} Obat Riwayat Belum Terdaftar di Master SKU
+                </h4>
+                <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-amber-500/25 text-amber-300 border border-amber-500/40 font-mono">
+                  Perlu Didaftarkan
+                </span>
+              </div>
+              <p className="text-xs text-slate-300/90 mt-1 max-w-2xl leading-relaxed">
+                Sistem mendeteksi entri obat dari transaksi pembelian yang belum ada di database Master SKU. Daftarkan seluruh obat ini secara instan agar riwayat harga, stok, dan pencarian penawaran PBF bekerja optimal.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 w-full md:w-auto justify-end shrink-0">
+            <button
+              onClick={() => setIsBulkSyncModalOpen(true)}
+              className="px-3.5 py-2.5 bg-white/10 hover:bg-white/15 text-slate-200 hover:text-white rounded-2xl text-xs font-semibold border border-white/10 transition cursor-pointer flex items-center gap-1.5 backdrop-blur-md"
+            >
+              <span>Periksa Daftar ({scanResult.missingItems.length})</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              onClick={handleOneClickRegisterAll}
+              className="px-4 py-2.5 bg-gradient-to-r from-amber-500 via-amber-600 to-indigo-600 hover:from-amber-400 hover:to-indigo-500 text-white rounded-2xl text-xs font-black transition shadow-xl shadow-amber-500/25 cursor-pointer flex items-center gap-1.5 active:scale-95"
+              title="Daftarkan seluruh obat riwayat yang belum ada ke Master SKU dalam 1-Klik"
+            >
+              <Zap className="w-3.5 h-3.5 text-amber-200 fill-amber-200" />
+              <span>⚡ Daftarkan Semua (1-Click)</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* 2. TOP TOOLBAR & ACTIONS */}
       <div className="bg-white/[0.04] backdrop-blur-2xl border border-white/10 rounded-3xl p-4 sm:p-5 flex flex-col xl:flex-row justify-between items-stretch xl:items-center gap-4 shadow-2xl">
@@ -238,8 +435,30 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </div>
         </div>
 
-        {/* Action Controls: Kosongkan, Hapus Terpilih, Simpan, Ekspor/Impor */}
+        {/* Action Controls: Bulk Sync, Kosongkan, Hapus Terpilih, Simpan, Ekspor/Impor */}
         <div className="flex flex-wrap items-center gap-2 justify-end">
+          {/* BULK SYNC MASTER SKU BUTTON */}
+          <button
+            id="bulk-sync-master-btn"
+            onClick={() => setIsBulkSyncModalOpen(true)}
+            className={`px-3.5 py-2 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer backdrop-blur-md border ${
+              scanResult.missingItems.length > 0
+                ? 'bg-gradient-to-r from-amber-500/25 to-indigo-500/25 hover:from-amber-500/35 hover:to-indigo-500/35 text-amber-200 border-amber-500/40 shadow-lg shadow-amber-500/10'
+                : 'bg-white/5 hover:bg-white/10 text-slate-200 border-white/10'
+            }`}
+            title="Pindai riwayat pembelian dan sinkronkan obat yang belum ada ke Master SKU"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+            <span>Bulk Sync Master</span>
+            {scanResult.missingItems.length > 0 ? (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-slate-950 font-mono">
+                {scanResult.missingItems.length}
+              </span>
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+            )}
+          </button>
+
           {/* Selected Bulk Delete Button */}
           {selectedIds.length > 0 && (
             <button
@@ -326,6 +545,25 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
           </label>
         </div>
       </div>
+
+      {/* ACTIVE DATE FILTER BAR (HANYA MUNCUL JIKA FILTER TANGGAL DIPILIH) */}
+      {selectedDateFilter && (
+        <div className="bg-sky-500/10 border border-sky-500/30 rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs text-sky-200 animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-sky-400 shrink-0" />
+            <span>
+              Menampilkan filter tanggal: <strong className="font-mono text-white underline">{selectedDateFilter}</strong> ({filtered.length} obat ditemukan)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedDateFilter(null)}
+            className="px-2.5 py-1 bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 rounded-lg text-[11px] font-bold border border-sky-500/40 transition cursor-pointer"
+          >
+            Reset Filter
+          </button>
+        </div>
+      )}
 
       {/* 3. HISTORY TABLE & EMPTY STATE */}
       <div className="bg-white/[0.04] backdrop-blur-2xl border border-white/10 rounded-3xl overflow-hidden shadow-2xl">
@@ -431,7 +669,17 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         </button>
                       </td>
                       <td className="p-3 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
-                      <td className="p-3 font-mono text-slate-400 text-[11px]">{item.tgl}</td>
+                      <td className="p-3 font-mono text-[11px] text-slate-300">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedDrugForDateHistory({ nama: item.nama, sku: item.sku })}
+                          className="hover:text-sky-300 transition cursor-pointer flex items-center gap-1.5 group text-left"
+                          title={`Buka Riwayat Tanggal pembelian untuk ${item.nama}`}
+                        >
+                          <Calendar className="w-3 h-3 text-slate-500 group-hover:text-sky-400 shrink-0" />
+                          <span className="group-hover:underline underline-offset-2">{item.tgl}</span>
+                        </button>
+                      </td>
                       <td className="p-3">
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase backdrop-blur-md ${
@@ -447,8 +695,60 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                       </td>
                       <td className="p-3 font-mono font-bold text-indigo-300 text-[11px]">{item.sku || '-'}</td>
                       <td className="p-3 font-bold text-white">
-                        <p>{item.nama}</p>
-                        {item.noSp && <p className="text-[10px] text-slate-400 font-mono">No. SP: {item.noSp}</p>}
+                        {(() => {
+                          const rowCleanNorm = normalizeDrugName(parseDrugNameAndDosage(item.nama).cleanNama) || normalizeDrugName(item.nama);
+                          const rowDesc = resolveEffectiveDosageDescriptor({ nama: item.nama, satuan: item.satuan });
+                          const rowHistoryKey = `${rowCleanNorm}__${rowDesc.clinicalForm || rowDesc.containerUnit || ''}`;
+                          return (
+                            <>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedDrugForDateHistory({ nama: item.nama, sku: item.sku, satuan: item.satuan })}
+                                  className="text-left font-bold text-white hover:text-sky-300 transition cursor-pointer flex items-center gap-1 group"
+                                  title={`Klik untuk melihat riwayat tanggal pembelian ${item.nama}`}
+                                >
+                                  <span className="group-hover:underline underline-offset-2">{item.nama}</span>
+                                </button>
+
+                                {item.satuan && item.satuan !== '-' && (
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
+                                    {item.satuan}
+                                  </span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedDrugForDateHistory({ nama: item.nama, sku: item.sku, satuan: item.satuan });
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-400/30 transition cursor-pointer"
+                                  title={`Buka Riwayat Tanggal pembelian untuk ${item.nama}`}
+                                >
+                                  <Calendar className="w-2.5 h-2.5 text-sky-400" />
+                                  <span>Riwayat Tanggal ({drugPurchaseCounts[rowHistoryKey] || 1})</span>
+                                </button>
+
+                                {missingDrugNamesSet.has(rowHistoryKey) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setIsBulkSyncModalOpen(true);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30 cursor-pointer transition shrink-0"
+                                    title="Obat ini belum terdaftar di Master SKU. Klik untuk buka Bulk Sync."
+                                  >
+                                    <Sparkles className="w-2.5 h-2.5 text-amber-300" />
+                                    <span>Belum di Master</span>
+                                  </button>
+                                )}
+                              </div>
+                              {item.noSp && <p className="text-[10px] text-slate-400 font-mono">No. SP: {item.noSp}</p>}
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="p-3 font-medium text-amber-300">{item.pbf || '-'}</td>
                       <td className="p-3 text-right font-mono text-slate-400">
@@ -467,13 +767,23 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
                         Rp {formatCurrency(item.total || 0)}
                       </td>
                       <td className="p-3 text-center">
-                        <button
-                          onClick={() => onDeleteHistoryItem(item.id)}
-                          className="p-1.5 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 rounded-lg transition cursor-pointer"
-                          title="Hapus baris riwayat ini"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDrugForDateHistory({ nama: item.nama, sku: item.sku, satuan: item.satuan })}
+                            className="p-1.5 hover:bg-sky-500/20 text-sky-400 hover:text-sky-300 rounded-lg transition cursor-pointer"
+                            title="Buka menu Riwayat Tanggal pembelian obat ini"
+                          >
+                            <Calendar className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => onDeleteHistoryItem(item.id)}
+                            className="p-1.5 hover:bg-rose-500/20 text-rose-400 hover:text-rose-300 rounded-lg transition cursor-pointer"
+                            title="Hapus baris riwayat ini"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -531,6 +841,55 @@ export const HistoryView: React.FC<HistoryViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* BULK SYNC MASTER MODAL */}
+      {isBulkSyncModalOpen && (
+        <React.Suspense fallback={null}>
+          <BulkSyncModal
+            isOpen={isBulkSyncModalOpen}
+            onClose={() => setIsBulkSyncModalOpen(false)}
+            missingItems={scanResult.missingItems}
+            totalHistoryCount={scanResult.totalHistoryEntries}
+            uniqueHistoryCount={scanResult.uniqueHistoryDrugs}
+            alreadyInMasterCount={scanResult.alreadyInMasterCount}
+            onRegisterCandidates={handleRegisterCandidatesFromModal}
+          />
+        </React.Suspense>
+      )}
+
+      {/* MODAL RIWAYAT TANGGAL PER OBAT (SAAT OBAT DIKLIK) */}
+      {selectedDrugForDateHistory && (
+        <React.Suspense fallback={null}>
+          <DrugDateHistoryModal
+            isOpen={Boolean(selectedDrugForDateHistory)}
+            onClose={() => setSelectedDrugForDateHistory(null)}
+            drugName={selectedDrugForDateHistory.nama}
+            sku={selectedDrugForDateHistory.sku}
+            satuan={selectedDrugForDateHistory.satuan}
+            history={history}
+            proposalRows={normalizedProposalRows}
+            onApplyDateToUsulan={(name, date, sku, pbf, hpp) => {
+              if (onApplyDrugDateToUsulan) {
+                onApplyDrugDateToUsulan(name, date, pbf, hpp, sku || selectedDrugForDateHistory.sku);
+              } else if (onShowToast) {
+                onShowToast(`Tanggal beli untuk ${name} disetel ke ${date}.`, 'success');
+              }
+            }}
+            onFilterTableByDate={(d) => {
+              setSelectedDateFilter(d);
+            }}
+            onFilterTableByDrug={(name) => {
+              setSearch(name);
+            }}
+            onDeleteHistoryRecord={(id, name, date) => {
+              onDeleteHistoryItem(id);
+              if (onShowToast) {
+                onShowToast(`Riwayat ${name} tanggal ${date} berhasil dihapus.`, 'success');
+              }
+            }}
+          />
+        </React.Suspense>
       )}
     </div>
   );
